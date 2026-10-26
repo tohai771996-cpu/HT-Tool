@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 __title__ = "Add Members"
 __doc__ = """Thêm các đối tượng được chọn vào Assembly được chọn.
 Cách dùng: Chọn 1 Assembly và các đối tượng cần thêm cùng lúc, sau đó nhấn nút này."""
@@ -25,26 +25,47 @@ elements_to_add = [el for el in selection if not isinstance(el, DB.AssemblyInsta
 
 # --- Check if element is a VOID family (Recess, opening, void cuts) ---
 def is_void_family(elem):
+    """Kiểm tra xem đối tượng có phải là Family VOID (khoét lỗ, cắt rãnh) hay không.
+    Bỏ qua void tube (ống luồn / ống gen grout đúc sẵn được giữ lại làm cấu kiện thật)."""
     try:
+        if elem.Category is None:
+            return False
+            
+        names = []
         if isinstance(elem, DB.FamilyInstance):
             sym = elem.Symbol
             if sym:
                 fam = sym.Family
-                if fam and fam.Name and "void" in fam.Name.lower():
-                    return True
-                if sym.Name and "void" in sym.Name.lower():
-                    return True
-        if elem.Name and "void" in elem.Name.lower():
-            return True
+                if fam and fam.Name:
+                    names.append(fam.Name)
+                if sym.Name:
+                    names.append(sym.Name)
+                    
+        type_elem = doc.GetElement(elem.GetTypeId())
+        if type_elem:
+            names.append(getattr(type_elem, "FamilyName", "") or "")
+            names.append(getattr(type_elem, "Name", "") or "")
+            
+        if elem.Name:
+            names.append(elem.Name)
+            
         p_fam = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_FAMILY_NAME)
-        if p_fam and p_fam.AsString() and "void" in p_fam.AsString().lower():
-            return True
+        if p_fam and p_fam.AsString():
+            names.append(p_fam.AsString())
+            
         p_type = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME)
-        if p_type and p_type.AsString() and "void" in p_type.AsString().lower():
+        if p_type and p_type.AsString():
+            names.append(p_type.AsString())
+            
+        combined_text = " ".join(names).lower()
+        if "void" in combined_text:
+            if "tube" in combined_text:
+                return False
             return True
+            
+        return False
     except Exception:
-        pass
-    return False
+        return False
 
 for el in elements_to_add:
     # 1. Bỏ qua các đối tượng đã nằm trong Assembly khác

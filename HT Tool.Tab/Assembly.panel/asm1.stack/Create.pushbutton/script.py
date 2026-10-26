@@ -57,23 +57,34 @@ def sanitize_name(name):
     return re.sub(r'[\\:\{\}\[\]\|;<>?\´`~]', '_', name.strip())
 
 def is_void_family(elem):
-    """Kiểm tra xem đối tượng có phải là Family VOID (khoét lỗ, cắt rãnh) hay không."""
+    """Kiểm tra xem đối tượng có phải là Family VOID (khoét lỗ, cắt rãnh) hay không.
+    Bỏ qua void tube (ống luồn / ống gen grout đúc sẵn được giữ lại làm cấu kiện thật)."""
     try:
-        # 1. Kiểm tra Category
         if elem.Category is None:
             return False
             
-        # 2. Kiểm tra tên Family và Type
+        names = []
         type_elem = doc.GetElement(elem.GetTypeId())
         if type_elem:
-            family_name = getattr(type_elem, "FamilyName", "") or ""
-            type_name = getattr(type_elem, "Name", "") or ""
-            if "void" in family_name.lower() or "void" in type_name.lower():
-                return True
-                
-        # 3. Kiểm tra tên Element
-        elem_name = elem.Name or ""
-        if "void" in elem_name.lower():
+            names.append(getattr(type_elem, "FamilyName", "") or "")
+            names.append(getattr(type_elem, "Name", "") or "")
+            
+        if elem.Name:
+            names.append(elem.Name)
+            
+        p_fam = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_FAMILY_NAME)
+        if p_fam and p_fam.AsString():
+            names.append(p_fam.AsString())
+            
+        p_type = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME)
+        if p_type and p_type.AsString():
+            names.append(p_type.AsString())
+            
+        combined_text = " ".join(names).lower()
+        if "void" in combined_text:
+            # Nếu chứa 'tube' -> Là ống luồn / ống gen grout đúc sẵn -> Bỏ qua không loại trừ
+            if "tube" in combined_text:
+                return False
             return True
             
         return False
