@@ -271,183 +271,130 @@ def execute_change_scale(view, old_scale, new_scale, do_dim, do_text, do_tags, d
     # Lấy 4 biên panel mép bê tông
     bounds = get_host_panel_bounds(view)
 
-    tg = DB.TransactionGroup(doc, "Smart Change View Scale")
-    tg.Start()
+    dim_count = 0
+    text_count = 0
+    tag_count = 0
 
     try:
-        dim_count = 0
-        text_count = 0
-        tag_count = 0
-
-        # --- BƯỚC 1: Xử lý Dimension ---
-        if do_dim:
-            t_dim = DB.Transaction(doc, "Adjust Dimension Offsets")
-            t_dim.Start()
-            dims = DB.FilteredElementCollector(doc, view.Id).OfClass(DB.Dimension).WhereElementIsNotElementType().ToElements()
-            for d in dims:
+        with revit.Transaction("Smart Change View Scale"):
+            # --- BƯỚC 1: Đổi Tỷ lệ View (View Scale) ---
+            if view.ViewTemplateId != DB.ElementId.InvalidElementId:
                 try:
-                    # Bỏ qua dim bị khóa pin
-                    if d.Pinned:
-                        continue
-
-                    # Xác định vector pháp tuyến của đường Dim
-                    dim_curve = getattr(d, "Curve", None)
-                    if dim_curve and isinstance(dim_curve, DB.Line):
-                        # Line direction
-                        line_dir = dim_curve.Direction.Normalize()
-                        # Normal in view plane
-                        dim_norm = z_vec.CrossProduct(line_dir).Normalize()
-                        
-                        # Điểm giữa đường dim
-                        mid_pt = dim_curve.Evaluate(0.5, True)
-                        u, v = to_view_coords(mid_pt, view_origin, x_vec, y_vec)
-                        
-                        # Tính vector dời theo mép bê tông
-                        t_vec = calc_boundary_shift(u, v, bounds, k, x_vec, y_vec)
-                        
-                        # Chiếu vuông góc hoàn toàn lên pháp tuyến dim
-                        perp_shift = dim_norm.Multiply(t_vec.DotProduct(dim_norm))
-                        
-                        if perp_shift.GetLength() > 1e-5:
-                            DB.ElementTransformUtils.MoveElement(doc, d.Id, perp_shift)
-                            dim_count += 1
-                    else:
-                        # Fallback cho dim khác (Spot elevation, radial)
-                        orig = getattr(d, "Origin", None)
-                        if orig:
-                            u, v = to_view_coords(orig, view_origin, x_vec, y_vec)
-                            t_vec = calc_boundary_shift(u, v, bounds, k, x_vec, y_vec)
-                            if t_vec.GetLength() > 1e-5:
-                                DB.ElementTransformUtils.MoveElement(doc, d.Id, t_vec)
-                                dim_count += 1
+                    view.Scale = new_scale
                 except Exception:
-                    pass
-            t_dim.Commit()
+                    # View template đang khóa View Scale -> Tạm gỡ View Template để đổi tỷ lệ
+                    view.ViewTemplateId = DB.ElementId.InvalidElementId
+                    view.Scale = new_scale
+            else:
+                view.Scale = new_scale
 
-        # --- BƯỚC 2: Xử lý TextNote ---
-        if do_text:
-            t_text = DB.Transaction(doc, "Adjust TextNote Positions")
-            t_text.Start()
-            text_notes = DB.FilteredElementCollector(doc, view.Id).OfClass(DB.TextNote).WhereElementIsNotElementType().ToElements()
-            for tn in text_notes:
-                try:
-                    if tn.Pinned:
-                        continue
-                    pt = tn.Coord
-                    u, v = to_view_coords(pt, view_origin, x_vec, y_vec)
-                    t_vec = calc_boundary_shift(u, v, bounds, k, x_vec, y_vec)
-                    if t_vec.GetLength() > 1e-5:
-                        DB.ElementTransformUtils.MoveElement(doc, tn.Id, t_vec)
-                        text_count += 1
-                    
-                    # Cập nhật Text width để chữ không bị xuống dòng vô lý
+            # --- BƯỚC 2: Xử lý Dimension ---
+            if do_dim:
+                dims = DB.FilteredElementCollector(doc, view.Id).OfClass(DB.Dimension).WhereElementIsNotElementType().ToElements()
+                for d in dims:
                     try:
-                        tn.Width = tn.Width * k
+                        if d.Pinned:
+                            continue
+
+                        # Xác định vector pháp tuyến của đường Dim
+                        dim_curve = getattr(d, "Curve", None)
+                        if dim_curve and isinstance(dim_curve, DB.Line):
+                            line_dir = dim_curve.Direction.Normalize()
+                            dim_norm = z_vec.CrossProduct(line_dir).Normalize()
+                            
+                            # Điểm tham chiếu trên đường dim (Dùng Origin an toàn, tránh Evaluate trên unbound line)
+                            mid_pt = getattr(d, "Origin", None)
+                            if not mid_pt:
+                                mid_pt = dim_curve.Origin
+                                
+                            u, v = to_view_coords(mid_pt, view_origin, x_vec, y_vec)
+                            t_vec = calc_boundary_shift(u, v, bounds, k, x_vec, y_vec)
+                            perp_shift = dim_norm.Multiply(t_vec.DotProduct(dim_norm))
+                            
+                            if perp_shift.GetLength() > 1e-5:
+                                DB.ElementTransformUtils.MoveElement(doc, d.Id, perp_shift)
+                                dim_count += 1
+                        else:
+                            orig = getattr(d, "Origin", None)
+                            if orig:
+                                u, v = to_view_coords(orig, view_origin, x_vec, y_vec)
+                                t_vec = calc_boundary_shift(u, v, bounds, k, x_vec, y_vec)
+                                if t_vec.GetLength() > 1e-5:
+                                    DB.ElementTransformUtils.MoveElement(doc, d.Id, t_vec)
+                                    dim_count += 1
                     except Exception:
                         pass
-                except Exception:
-                    pass
-            t_text.Commit()
 
-        # --- BƯỚC 3: Xử lý IndependentTag & SpotDimension ---
-        if do_tags:
-            t_tag = DB.Transaction(doc, "Adjust Tags and Spot Dimensions")
-            t_tag.Start()
-            tags = DB.FilteredElementCollector(doc, view.Id).OfClass(DB.IndependentTag).WhereElementIsNotElementType().ToElements()
-            for tg_elem in tags:
-                try:
-                    if tg_elem.Pinned:
-                        continue
-                    pt = tg_elem.TagHeadPosition
-                    u, v = to_view_coords(pt, view_origin, x_vec, y_vec)
-                    t_vec = calc_boundary_shift(u, v, bounds, k, x_vec, y_vec)
-                    if t_vec.GetLength() > 1e-5:
-                        DB.ElementTransformUtils.MoveElement(doc, tg_elem.Id, t_vec)
-                        tag_count += 1
-                except Exception:
-                    pass
-
-            spots = DB.FilteredElementCollector(doc, view.Id).OfClass(DB.SpotDimension).WhereElementIsNotElementType().ToElements()
-            for sp in spots:
-                try:
-                    if sp.Pinned:
-                        continue
-                    pt = sp.Origin if hasattr(sp, "Origin") else None
-                    if pt:
+            # --- BƯỚC 3: Xử lý TextNote ---
+            if do_text:
+                text_notes = DB.FilteredElementCollector(doc, view.Id).OfClass(DB.TextNote).WhereElementIsNotElementType().ToElements()
+                for tn in text_notes:
+                    try:
+                        if tn.Pinned:
+                            continue
+                        pt = tn.Coord
                         u, v = to_view_coords(pt, view_origin, x_vec, y_vec)
                         t_vec = calc_boundary_shift(u, v, bounds, k, x_vec, y_vec)
                         if t_vec.GetLength() > 1e-5:
-                            DB.ElementTransformUtils.MoveElement(doc, sp.Id, t_vec)
-                            tag_count += 1
-                except Exception:
-                    pass
-            t_tag.Commit()
-
-        # --- BƯỚC 4: Đổi Tỷ lệ View (View Scale) ---
-        t_scale = DB.Transaction(doc, "Change View Scale")
-        t_scale.Start()
-        # Kiểm tra View Template có khóa View Scale không
-        if view.ViewTemplateId != DB.ElementId.InvalidElementId:
-            tmpl = doc.GetElement(view.ViewTemplateId)
-            # Thử gán tỷ lệ
-            try:
-                view.Scale = new_scale
-            except Exception:
-                # View template đang khóa View Scale -> Tạm gỡ View Template
-                view.ViewTemplateId = DB.ElementId.InvalidElementId
-                view.Scale = new_scale
-        else:
-            view.Scale = new_scale
-        t_scale.Commit()
-
-        # --- BƯỚC 5: Cập nhật Crop Region ---
-        if do_crop:
-            t_crop = DB.Transaction(doc, "Update Crop Box")
-            t_crop.Start()
-            try:
-                view.CropBoxActive = True
-                
-                # Quét lại toàn bộ phần tử trong view để tính biên mới
-                all_elems = DB.FilteredElementCollector(doc, view.Id).WhereElementIsNotElementType().ToElements()
-                cu_min, cu_max = float("inf"), float("-inf")
-                cv_min, cv_max = float("inf"), float("-inf")
-                
-                for el in all_elems:
-                    try:
-                        bbox = el.get_BoundingBox(view)
-                        if not bbox:
-                            continue
-                        pts = [
-                            DB.XYZ(bbox.Min.X, bbox.Min.Y, bbox.Min.Z),
-                            DB.XYZ(bbox.Max.X, bbox.Max.Y, bbox.Max.Z)
-                        ]
-                        for p in pts:
-                            u, v = to_view_coords(p, view_origin, x_vec, y_vec)
-                            if u < cu_min: cu_min = u
-                            if u > cu_max: cu_max = u
-                            if v < cv_min: cv_min = v
-                            if v > cv_max: cv_max = v
+                            DB.ElementTransformUtils.MoveElement(doc, tn.Id, t_vec)
+                            text_count += 1
+                        
+                        # Cập nhật Text width để chữ không bị xuống dòng vô lý
+                        try:
+                            tn.Width = tn.Width * k
+                        except Exception:
+                            pass
                     except Exception:
                         pass
-                
-                # Nếu tìm thấy biên hợp lệ
-                if not math.isinf(cu_min) and not math.isinf(cu_max):
-                    # Thêm lề an toàn 15mm trên giấy
-                    margin_ft = (15.0 * new_scale) / (304.8)
-                    new_crop = view.CropBox
-                    new_crop.Min = DB.XYZ(cu_min - margin_ft, cv_min - margin_ft, new_crop.Min.Z)
-                    new_crop.Max = DB.XYZ(cu_max + margin_ft, cv_max + margin_ft, new_crop.Max.Z)
-                    view.CropBox = new_crop
+
+            # --- BƯỚC 4: Xử lý IndependentTag & SpotDimension ---
+            if do_tags:
+                tags = DB.FilteredElementCollector(doc, view.Id).OfClass(DB.IndependentTag).WhereElementIsNotElementType().ToElements()
+                for tg_elem in tags:
+                    try:
+                        if tg_elem.Pinned:
+                            continue
+                        pt = tg_elem.TagHeadPosition
+                        u, v = to_view_coords(pt, view_origin, x_vec, y_vec)
+                        t_vec = calc_boundary_shift(u, v, bounds, k, x_vec, y_vec)
+                        if t_vec.GetLength() > 1e-5:
+                            DB.ElementTransformUtils.MoveElement(doc, tg_elem.Id, t_vec)
+                            tag_count += 1
+                    except Exception:
+                        pass
+
+                spots = DB.FilteredElementCollector(doc, view.Id).OfClass(DB.SpotDimension).WhereElementIsNotElementType().ToElements()
+                for sp in spots:
+                    try:
+                        if sp.Pinned:
+                            continue
+                        pt = sp.Origin if hasattr(sp, "Origin") else None
+                        if pt:
+                            u, v = to_view_coords(pt, view_origin, x_vec, y_vec)
+                            t_vec = calc_boundary_shift(u, v, bounds, k, x_vec, y_vec)
+                            if t_vec.GetLength() > 1e-5:
+                                DB.ElementTransformUtils.MoveElement(doc, sp.Id, t_vec)
+                                tag_count += 1
+                    except Exception:
+                        pass
+
+            # --- BƯỚC 5: Cập nhật Crop Region ---
+            if do_crop:
+                try:
                     view.CropBoxActive = True
                     view.CropBoxVisible = True
-            except Exception:
-                pass
-            t_crop.Commit()
+                    if k > 1.0:
+                        # Đi từ tỷ lệ to sang nhỏ (ví dụ 1:25 -> 1:50): Dim đẩy ra xa -> nới nhẹ CropBox
+                        crop = view.CropBox
+                        dx = (crop.Max.X - crop.Min.X) * (k - 1.0) * 0.15
+                        dy = (crop.Max.Y - crop.Min.Y) * (k - 1.0) * 0.15
+                        crop.Min = DB.XYZ(crop.Min.X - dx, crop.Min.Y - dy, crop.Min.Z)
+                        crop.Max = DB.XYZ(crop.Max.X + dx, crop.Max.Y + dy, crop.Max.Z)
+                        view.CropBox = crop
+                except Exception:
+                    pass
 
-        # Hoàn tất
-        tg.Assimilate()
-        
-        # Ép Revit render lại Canvas tức thì (Rule 7)
+        # Hoàn tất Transaction sạch sẽ, ép render lại Canvas
         doc.Regenerate()
         uidoc.RefreshActiveView()
 
@@ -456,11 +403,10 @@ def execute_change_scale(view, old_scale, new_scale, do_dim, do_text, do_tags, d
         msg += u"• Text Note đã dời: {} ghi chú\n".format(text_count)
         msg += u"• Tag / Mác đã dời: {} đối tượng\n".format(tag_count)
         if do_crop:
-            msg += u"• Crop Region đã được bao trọn theo tỷ lệ mới."
+            msg += u"• Crop Region đã được đồng bộ theo tỷ lệ mới."
         forms.alert(msg, title=u"Thành công")
 
     except Exception as ex:
-        tg.RollBack()
         import traceback
         print(traceback.format_exc())
         forms.alert(u"Đã xảy ra lỗi khi đổi tỷ lệ View:\n{}".format(str(ex)), title=u"Lỗi")
