@@ -194,6 +194,29 @@ class CreateAssemblyBatchWindow(forms.WPFWindow):
 
 # --- Auto-Detect Embeds and Rebar ---
 # --- Check if element is physically inside/touching host wall prism ---
+# --- Check if element is a VOID family (Recess, opening, void cuts) ---
+def is_void_family(elem):
+    try:
+        if isinstance(elem, DB.FamilyInstance):
+            sym = elem.Symbol
+            if sym:
+                fam = sym.Family
+                if fam and fam.Name and "void" in fam.Name.lower():
+                    return True
+                if sym.Name and "void" in sym.Name.lower():
+                    return True
+        if elem.Name and "void" in elem.Name.lower():
+            return True
+        p_fam = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_FAMILY_NAME)
+        if p_fam and p_fam.AsString() and "void" in p_fam.AsString().lower():
+            return True
+        p_type = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME)
+        if p_type and p_type.AsString() and "void" in p_type.AsString().lower():
+            return True
+    except Exception:
+        pass
+    return False
+
 def is_element_in_wall_zone(elem, host_wall, tol_ft):
     try:
         cand_box = elem.get_BoundingBox(None)
@@ -309,6 +332,9 @@ def find_neighboring_embeds(host_element, tolerance_mm, include_embeds, include_
         if cand.Category is None or cand.Category.CategoryType != DB.CategoryType.Model:
             continue
             
+        if is_void_family(cand):
+            continue
+
         if not is_element_in_wall_zone(cand, host_element, tol_ft):
             continue
 
@@ -417,6 +443,8 @@ def main():
                 # Thêm cả các cấu kiện phụ được chọn tay ban đầu nếu chưa ai nhận
                 for o_el in other_elements:
                     if o_el.Id.IntegerValue not in claimed_ids:
+                        if is_void_family(o_el):
+                            continue
                         if is_element_in_wall_zone(o_el, host_wall, tol_ft):
                             embed_ids.append(o_el.Id)
                             claimed_ids.add(o_el.Id.IntegerValue)

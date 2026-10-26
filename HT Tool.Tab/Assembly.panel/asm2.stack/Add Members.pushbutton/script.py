@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 __title__ = "Add Members"
 __doc__ = """Thêm các đối tượng được chọn vào Assembly được chọn.
 Cách dùng: Chọn 1 Assembly và các đối tượng cần thêm cùng lúc, sau đó nhấn nút này."""
@@ -23,6 +23,29 @@ assembly = assemblies[0]
 valid_element_ids = List[DB.ElementId]()
 elements_to_add = [el for el in selection if not isinstance(el, DB.AssemblyInstance)]
 
+# --- Check if element is a VOID family (Recess, opening, void cuts) ---
+def is_void_family(elem):
+    try:
+        if isinstance(elem, DB.FamilyInstance):
+            sym = elem.Symbol
+            if sym:
+                fam = sym.Family
+                if fam and fam.Name and "void" in fam.Name.lower():
+                    return True
+                if sym.Name and "void" in sym.Name.lower():
+                    return True
+        if elem.Name and "void" in elem.Name.lower():
+            return True
+        p_fam = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_FAMILY_NAME)
+        if p_fam and p_fam.AsString() and "void" in p_fam.AsString().lower():
+            return True
+        p_type = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME)
+        if p_type and p_type.AsString() and "void" in p_type.AsString().lower():
+            return True
+    except Exception:
+        pass
+    return False
+
 for el in elements_to_add:
     # 1. Bỏ qua các đối tượng đã nằm trong Assembly khác
     if el.AssemblyInstanceId != DB.ElementId.InvalidElementId:
@@ -32,6 +55,9 @@ for el in elements_to_add:
         continue
     # 3. Bỏ qua các đối tượng 2D/Annotation, chỉ lấy cấu kiện Model 3D
     if el.Category.CategoryType != DB.CategoryType.Model:
+        continue
+    # 4. Bo qua cac Family VOID (Recess, opening, cut)
+    if is_void_family(el):
         continue
         
     valid_element_ids.Add(el.Id)
