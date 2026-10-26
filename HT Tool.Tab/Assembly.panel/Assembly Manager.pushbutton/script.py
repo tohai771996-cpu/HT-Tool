@@ -34,6 +34,20 @@ except Exception:
 # Biến toàn cục giữ tham chiếu cửa sổ đang mở để tránh mở trùng lặp
 _ACTIVE_MANAGER_WINDOW = None
 
+def safe_ui_invoke(window, func):
+    """Thực thi hàm an toàn trên luồng WPF Dispatcher, tránh deadlock khi đang ở Main thread."""
+    if not window:
+        return
+    try:
+        disp = window.Dispatcher
+        if disp.CheckAccess():
+            func()
+        else:
+            disp.Invoke(System.Action(func))
+    except Exception as ex:
+        import traceback
+        print(traceback.format_exc())
+
 # --- Helper: Find Extension Root ---
 def get_extension_path():
     cur = os.path.abspath(__file__)
@@ -54,6 +68,7 @@ def sanitize_name(raw_name):
 
 def get_type_name(elem):
     """Lấy tên Type an toàn tuyệt đối trong Revit API / IronPython (Rule 14)."""
+    import Autodesk.Revit.DB as DB
     if not elem:
         return ""
     try:
@@ -81,6 +96,7 @@ def get_type_name(elem):
 
 def set_type_name(elem, target_name):
     """Đổi tên Type an toàn, tự động thêm hậu tố _1, _2 nếu trùng tên trong dự án."""
+    import Autodesk.Revit.DB as DB
     if not elem or not target_name:
         return ""
     cur = get_type_name(elem)
@@ -108,6 +124,7 @@ PARAM_NAMES_PREP = ["FOR PREPARATION", "FOR_PREPARATION", "PREPARATION", "PREOAR
 
 def check_titleblock_flag(tb, candidate_names):
     """Kiểm tra cờ Yes/No trên TitleBlock theo danh sách tên ứng viên."""
+    import Autodesk.Revit.DB as DB
     if not tb:
         return False
         
@@ -148,6 +165,7 @@ def check_titleblock_flag(tb, candidate_names):
 
 def set_titleblock_flag(tb, candidate_names, target_val):
     """Gán giá trị Yes/No (0 hoặc 1) cho tham số trên TitleBlock."""
+    import Autodesk.Revit.DB as DB
     if not tb:
         return False
     int_val = 1 if target_val else 0
@@ -204,6 +222,7 @@ def get_sheet_issue_status(titleblocks):
 # --- Data Model for Assembly Item ---
 class AssemblyRowModel(object):
     def __init__(self, asm, asm_views, asm_sheet, titleblocks=None):
+        import Autodesk.Revit.DB as DB
         self.asm = asm
         self.doc = asm.Document
         self.IsChecked = True
@@ -266,6 +285,7 @@ class AssemblyRowModel(object):
 
 def collect_assembly_rows(doc):
     """Thu thập toàn bộ Assembly, View, Sheet và TitleBlock trong Document."""
+    import Autodesk.Revit.DB as DB
     assemblies = DB.FilteredElementCollector(doc).OfClass(DB.AssemblyInstance).WhereElementIsNotElementType().ToElements()
     if not assemblies:
         return []
@@ -326,6 +346,8 @@ class AssemblyManagerEventHandler(UI.IExternalEventHandler):
         self._action_name = name
 
     def Execute(self, uiapp):
+        import Autodesk.Revit.DB as DB
+        import Autodesk.Revit.UI as UI
         try:
             if self._action:
                 act = self._action
@@ -334,7 +356,10 @@ class AssemblyManagerEventHandler(UI.IExternalEventHandler):
         except Exception as ex:
             import traceback
             print(traceback.format_exc())
-            forms.alert(u"Lỗi khi thực thi trong Revit:\n" + str(ex), title=u"Lỗi Revit API Context")
+            try:
+                UI.TaskDialog.Show("Lỗi Revit API", str(ex))
+            except Exception:
+                pass
 
     def GetName(self):
         return self._action_name
@@ -446,7 +471,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
             if not uidoc: return
             doc = uidoc.Document
             new_rows = collect_assembly_rows(doc)
-            self.Dispatcher.Invoke(System.Action(lambda: self.post_refresh_done(new_rows)))
+            safe_ui_invoke(self, lambda: self.post_refresh_done(new_rows))
 
         self.run_in_revit(do_refresh, "Refresh Assemblies")
 
@@ -456,6 +481,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.update_kpi()
 
     def on_renumber(self, sender, args):
+        from pyrevit import forms
         checked = [r for r in self.displayed_rows if r.IsChecked]
         if not checked:
             forms.alert(u"Vui lòng tích chọn ít nhất 1 Assembly để đổi tên.", title=u"Thông báo")
@@ -481,10 +507,14 @@ class AssemblyManagerWindow(forms.WPFWindow):
             plan.append((r, r.asm.Id, new_name))
 
         def do_renumber(uiapp):
+            import Autodesk.Revit.DB as DB
             uidoc = uiapp.ActiveUIDocument
             if not uidoc: return
             doc = uidoc.Document
-            with revit.Transaction("Renumber Assemblies"):
+            
+            t = DB.Transaction(doc, "Renumber Assemblies")
+            t.Start()
+            try:
                 for r, asm_id, new_name in plan:
                     asm = doc.GetElement(asm_id)
                     if asm:
@@ -493,17 +523,23 @@ class AssemblyManagerWindow(forms.WPFWindow):
                             final_name = set_type_name(asm_type, new_name)
                             r.AssemblyName = final_name
                 doc.Regenerate()
-            uidoc.RefreshActiveView()
+                t.Commit()
+                uidoc.RefreshActiveView()
+            except Exception as ex:
+                t.RollBack()
+                raise ex
 
-            self.Dispatcher.Invoke(System.Action(lambda: self.post_renumber_done(len(plan))))
+            safe_ui_invoke(self, lambda: self.post_renumber_done(len(plan)))
 
         self.run_in_revit(do_renumber, "Renumber Assemblies")
 
     def post_renumber_done(self, count):
+        from pyrevit import forms
         self.lvAssemblies.Items.Refresh()
         forms.alert(u"Đã đổi tên thành công cho {} Assembly!".format(count), title=u"Thành công")
 
     def on_batch_set_issue(self, sender, args):
+        from pyrevit import forms
         checked = [r for r in self.displayed_rows if r.IsChecked and r.HasSheet]
         if not checked:
             forms.alert(u"Vui lòng chọn ít nhất 1 Assembly đã có Sheet để gán giai đoạn Title Block.", title=u"Thông báo")
@@ -539,11 +575,15 @@ class AssemblyManagerWindow(forms.WPFWindow):
             tb_plan.append((r, tb_ids))
 
         def do_set_issue(uiapp):
+            import Autodesk.Revit.DB as DB
             uidoc = uiapp.ActiveUIDocument
             if not uidoc: return
             doc = uidoc.Document
             updated_count = 0
-            with revit.Transaction("Batch Set TitleBlock Issue Status"):
+            
+            t = DB.Transaction(doc, "Batch Set TitleBlock Issue Status")
+            t.Start()
+            try:
                 for r, tb_ids in tb_plan:
                     for tb_id in tb_ids:
                         tb = doc.GetElement(tb_id)
@@ -554,13 +594,18 @@ class AssemblyManagerWindow(forms.WPFWindow):
                             updated_count += 1
                     r.update_issue_status()
                 doc.Regenerate()
-            uidoc.RefreshActiveView()
+                t.Commit()
+                uidoc.RefreshActiveView()
+            except Exception as ex:
+                t.RollBack()
+                raise ex
 
-            self.Dispatcher.Invoke(System.Action(lambda: self.post_issue_done(target_issue, len(tb_plan), updated_count)))
+            safe_ui_invoke(self, lambda: self.post_issue_done(target_issue, len(tb_plan), updated_count))
 
         self.run_in_revit(do_set_issue, "Batch Set TitleBlock Issue Status")
 
     def post_issue_done(self, target_issue, row_count, updated_count):
+        from pyrevit import forms
         self.update_kpi()
         self.lvAssemblies.Items.Refresh()
         forms.alert(
@@ -571,6 +616,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         )
 
     def on_select_in_revit(self, sender, args):
+        from pyrevit import forms
         checked = [r for r in self.displayed_rows if r.IsChecked]
         if not checked:
             if self.lvAssemblies.SelectedItem:
@@ -583,6 +629,8 @@ class AssemblyManagerWindow(forms.WPFWindow):
         asm_ids = [r.asm.Id for r in checked]
 
         def do_select(uiapp):
+            import Autodesk.Revit.DB as DB
+            from System.Collections.Generic import List
             uidoc = uiapp.ActiveUIDocument
             if not uidoc: return
             ids = List[DB.ElementId](asm_ids)
@@ -594,6 +642,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.on_open_sheet(sender, args)
 
     def on_open_sheet(self, sender, args):
+        from pyrevit import forms
         target_row = self.lvAssemblies.SelectedItem
         if target_row and not target_row.sheet:
             target_row = None
@@ -614,6 +663,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         sheet_id = target_row.sheet.Id
 
         def do_open(uiapp):
+            import Autodesk.Revit.DB as DB
             uidoc = uiapp.ActiveUIDocument
             if not uidoc: return
             doc = uidoc.Document
@@ -643,6 +693,7 @@ def main():
 
     doc = revit.doc
     if not doc:
+        from pyrevit import forms
         forms.alert(u"Không có tài liệu Revit nào đang mở.", title=u"Lỗi")
         return
 
