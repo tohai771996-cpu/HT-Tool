@@ -394,9 +394,17 @@ def execute_change_scale(view, old_scale, new_scale, do_dim, do_text, do_tags, d
                 except Exception:
                     pass
 
-        # Hoàn tất Transaction sạch sẽ, ép render lại Canvas
-        doc.Regenerate()
-        uidoc.RefreshActiveView()
+            # Ép Revit tái tạo các phần tử trước khi commit Transaction (Rule 7)
+            try:
+                doc.Regenerate()
+            except Exception:
+                pass
+
+        # Sau khi Transaction đã commit, render lại Canvas Viewport
+        try:
+            uidoc.RefreshActiveView()
+        except Exception:
+            pass
 
         msg = u"Đã đổi tỷ lệ View thành công từ 1:{} ➔ 1:{}!\n\n".format(old_scale, new_scale)
         msg += u"• Dimension đã dời: {} chuỗi\n".format(dim_count)
