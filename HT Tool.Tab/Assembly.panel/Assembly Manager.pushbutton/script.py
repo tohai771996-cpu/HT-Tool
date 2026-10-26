@@ -245,27 +245,31 @@ class AssemblyRowModel(object):
 
     @classmethod
     def get_sheet_issue_status(cls, titleblocks):
-        """Xác định trạng thái phát hành (IFA, IFC, PREPARATION) từ Title Block trên Sheet."""
+        """Xác định giai đoạn phát hành mới nhất (Ưu tiên IFC > IFA > PREPARATION) từ Title Block trên Sheet."""
         if not titleblocks:
             return u"—"
             
-        found_flags = []
+        has_ifc = False
+        has_ifa = False
+        has_prep = False
         for tb in titleblocks:
-            is_ifc = cls.check_titleblock_flag(tb, cls.PARAM_NAMES_IFC)
-            is_ifa = cls.check_titleblock_flag(tb, cls.PARAM_NAMES_IFA)
-            is_prep = cls.check_titleblock_flag(tb, cls.PARAM_NAMES_PREP)
+            if cls.check_titleblock_flag(tb, cls.PARAM_NAMES_IFC):
+                has_ifc = True
+                break
+            if cls.check_titleblock_flag(tb, cls.PARAM_NAMES_IFA):
+                has_ifa = True
+            if cls.check_titleblock_flag(tb, cls.PARAM_NAMES_PREP):
+                has_prep = True
+
+        # Ưu tiên hiển thị duy nhất 1 giai đoạn mới nhất theo phân cấp Shop Drawing
+        if has_ifc:
+            return "IFC"
+        elif has_ifa:
+            return "IFA"
+        elif has_prep:
+            return "PREPARATION"
             
-            if is_ifc and "IFC" not in found_flags:
-                found_flags.append("IFC")
-            if is_ifa and "IFA" not in found_flags:
-                found_flags.append("IFA")
-            if is_prep and "PREPARATION" not in found_flags:
-                found_flags.append("PREPARATION")
-                
-        if not found_flags:
-            return u"Chưa phân loại"
-            
-        return ", ".join(found_flags)
+        return u"Chưa tick"
 
     @classmethod
     def collect_assembly_rows(cls, doc):
@@ -356,30 +360,33 @@ class AssemblyRowModel(object):
         if asm_sheet:
             self.SheetNumber = asm_sheet.SheetNumber
             self.SheetName = asm_sheet.Name
-            self.StatusText = u"Đã có Sheet"
             self.HasSheet = True
         else:
             self.SheetNumber = u"(Chưa có)"
             self.SheetName = u"—"
             self.HasSheet = False
-            if self.ViewCount > 0:
-                self.StatusText = u"Thiếu Sheet"
-            else:
-                self.StatusText = u"Chưa có View"
 
         self.update_issue_status()
 
     def update_issue_status(self):
         if self.HasSheet:
             self.IssueStatus = self.get_sheet_issue_status(self.titleblocks)
-            self.IsIFC = ("IFC" in self.IssueStatus)
-            self.IsIFA = ("IFA" in self.IssueStatus)
-            self.IsPREP = ("PREPARATION" in self.IssueStatus)
+            self.IsIFC = (self.IssueStatus == "IFC")
+            self.IsIFA = (self.IssueStatus == "IFA")
+            self.IsPREP = (self.IssueStatus == "PREPARATION")
+            if self.IssueStatus in ["IFC", "IFA", "PREPARATION"]:
+                self.StatusText = u"Đã có Sheet ({})".format(self.IssueStatus)
+            else:
+                self.StatusText = u"Đã có Sheet (Chưa tick)"
         else:
             self.IssueStatus = u"—"
             self.IsIFC = False
             self.IsIFA = False
             self.IsPREP = False
+            if self.ViewCount > 0:
+                self.StatusText = u"Thiếu Sheet"
+            else:
+                self.StatusText = u"Chưa có View"
 
 # Lưu class vào cache bền vững
 _CACHE.AssemblyRowModel = AssemblyRowModel

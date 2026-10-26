@@ -176,7 +176,7 @@
                         <GridViewColumn Header="Sheet Number" Width="110" DisplayMemberBinding="{Binding SheetNumber}"/>
                         <GridViewColumn Header="Tên Sheet" Width="180" DisplayMemberBinding="{Binding SheetName}"/>
                         <GridViewColumn Header="Giai Đoạn (Issue)" Width="120" DisplayMemberBinding="{Binding IssueStatus}"/>
-                        <GridViewColumn Header="Trạng Thái Sheet" Width="110" DisplayMemberBinding="{Binding StatusText}"/>
+                        <GridViewColumn Header="Trạng Thái Sheet" Width="175" DisplayMemberBinding="{Binding StatusText}"/>
                     </GridView>
                 </ListView.View>
             </ListView>
