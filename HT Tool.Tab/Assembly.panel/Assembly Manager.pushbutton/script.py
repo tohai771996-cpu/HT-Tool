@@ -751,6 +751,9 @@ _CACHE.AssemblyManagerWindow = AssemblyManagerWindow
 
 # --- Main Entry Point ---
 def main():
+    import Autodesk.Revit.UI as UI
+    from pyrevit import revit, forms
+
     # 1. Nếu cửa sổ Modeless đang mở sẵn -> Active và Focus lên màn hình
     if _CACHE.active_window is not None:
         try:
@@ -764,13 +767,11 @@ def main():
 
     doc = revit.doc
     if not doc:
-        from pyrevit import forms
         forms.alert(u"Không có tài liệu Revit nào đang mở.", title=u"Lỗi")
         return
 
     rows = AssemblyRowModel.collect_assembly_rows(doc)
     if not rows:
-        from pyrevit import UI
         UI.TaskDialog.Show("Thông báo", "Không tìm thấy Assembly nào trong dự án hiện tại.")
         return
 
