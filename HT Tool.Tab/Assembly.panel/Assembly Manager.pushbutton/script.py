@@ -1,16 +1,17 @@
 # -*- coding: utf-8 -*-
 __title__ = "Assembly Manager"
-__doc__ = """Bảng điều khiển quản lý toàn bộ các Assembly trong dự án.
-Theo dõi tiến độ tạo View/Sheet, giai đoạn phát hành (IFC, IFA, PREP), đánh số hiệu hàng loạt và tương tác trực tiếp với Revit Model."""
+__doc__ = """Bảng điều khiển quản lý toàn bộ các Assembly trong dự án (Chạy nền Modeless).
+Theo dõi tiến độ tạo View/Sheet, giai đoạn phát hành (IFC, IFA, PREP), đánh số hiệu hàng loạt và tương tác trực tiếp 2 chiều với Revit Model."""
 
 from pyrevit import revit, DB, UI, forms, script
 from System.Collections.Generic import List
+import System
 import os
 import sys
 import codecs
 import re
 
-# --- Safeguard pyRevit v7.0 contrast engine on unpatched workstations ---
+# --- Safeguard pyRevit v7.0 contrast engine on unpatched workstations (Rule 10) ---
 try:
     if hasattr(forms, "WPFWindow"):
         _orig_contrast = getattr(forms.WPFWindow, "apply_contrast_foregrounds", None)
@@ -30,8 +31,8 @@ try:
 except Exception:
     pass
 
-doc = revit.doc
-uidoc = revit.uidoc
+# Biến toàn cục giữ tham chiếu cửa sổ đang mở để tránh mở trùng lặp
+_ACTIVE_MANAGER_WINDOW = None
 
 # --- Helper: Find Extension Root ---
 def get_extension_path():
@@ -52,8 +53,7 @@ def sanitize_name(raw_name):
     return cleaned if cleaned else "Assembly"
 
 def get_type_name(elem):
-    """Lấy tên Type an toàn tuyệt đối trong Revit API / IronPython.
-    Khắc phục triệt để lỗi AttributeError: Name do ElementType.Name ẩn property getter."""
+    """Lấy tên Type an toàn tuyệt đối trong Revit API / IronPython (Rule 14)."""
     if not elem:
         return ""
     try:
@@ -111,7 +111,6 @@ def check_titleblock_flag(tb, candidate_names):
     if not tb:
         return False
         
-    # 1. Thử GetParameters cho từng candidate name
     for c_name in candidate_names:
         try:
             params = tb.GetParameters(c_name)
@@ -122,7 +121,6 @@ def check_titleblock_flag(tb, candidate_names):
         except Exception:
             pass
 
-    # 2. Quét qua toàn bộ Parameters của tb để so khớp không phân biệt hoa thường
     try:
         norm_candidates = set(c.strip().lower() for c in candidate_names)
         for p in tb.Parameters:
@@ -136,7 +134,6 @@ def check_titleblock_flag(tb, candidate_names):
     except Exception:
         pass
 
-    # 3. Fallback sang Type của TitleBlock nếu Instance không có
     try:
         tb_type = tb.Document.GetElement(tb.GetTypeId())
         if tb_type and tb_type.Id != tb.Id:
@@ -155,7 +152,6 @@ def set_titleblock_flag(tb, candidate_names, target_val):
         return False
     int_val = 1 if target_val else 0
     
-    # 1. Thử GetParameters
     for c_name in candidate_names:
         try:
             params = tb.GetParameters(c_name)
@@ -166,7 +162,6 @@ def set_titleblock_flag(tb, candidate_names, target_val):
         except Exception:
             pass
 
-    # 2. Quét Parameters không phân biệt hoa thường
     try:
         norm_candidates = set(c.strip().lower() for c in candidate_names)
         for p in tb.Parameters:
@@ -210,12 +205,13 @@ def get_sheet_issue_status(titleblocks):
 class AssemblyRowModel(object):
     def __init__(self, asm, asm_views, asm_sheet, titleblocks=None):
         self.asm = asm
+        self.doc = asm.Document
         self.IsChecked = True
         self.ElementId = asm.Id
         self.titleblocks = titleblocks or []
         
         # Name
-        asm_type = doc.GetElement(asm.GetTypeId())
+        asm_type = self.doc.GetElement(asm.GetTypeId())
         self.AssemblyName = get_type_name(asm_type) if asm_type else (asm.Name if hasattr(asm, 'Name') else 'Assembly')
         
         # Category
@@ -228,11 +224,11 @@ class AssemblyRowModel(object):
         # Level from members
         self.LevelName = ""
         for mid in member_ids:
-            m = doc.GetElement(mid)
+            m = self.doc.GetElement(mid)
             if m:
                 p_lvl = m.get_Parameter(DB.BuiltInParameter.WALL_BASE_CONSTRAINT) or m.get_Parameter(DB.BuiltInParameter.LEVEL_PARAM)
                 if p_lvl:
-                    lvl_elem = doc.GetElement(p_lvl.AsElementId())
+                    lvl_elem = self.doc.GetElement(p_lvl.AsElementId())
                     if lvl_elem:
                         self.LevelName = lvl_elem.Name
                         break
@@ -268,10 +264,87 @@ class AssemblyRowModel(object):
             self.IsIFA = False
             self.IsPREP = False
 
-# --- WPF Dashboard Window ---
+def collect_assembly_rows(doc):
+    """Thu thập toàn bộ Assembly, View, Sheet và TitleBlock trong Document."""
+    assemblies = DB.FilteredElementCollector(doc).OfClass(DB.AssemblyInstance).WhereElementIsNotElementType().ToElements()
+    if not assemblies:
+        return []
+
+    all_views = DB.FilteredElementCollector(doc).OfClass(DB.View).WhereElementIsNotElementType().ToElements()
+    asm_views_map = {}
+    asm_sheet_map = {}
+    
+    for v in all_views:
+        try:
+            aid = getattr(v, "AssociatedAssemblyInstanceId", None)
+            if aid is None:
+                aid = getattr(v, "AssemblyInstanceId", DB.ElementId.InvalidElementId)
+                
+            if aid and aid != DB.ElementId.InvalidElementId:
+                aid_val = aid.IntegerValue
+                if isinstance(v, DB.ViewSheet):
+                    asm_sheet_map[aid_val] = v
+                else:
+                    if aid_val not in asm_views_map:
+                        asm_views_map[aid_val] = []
+                    asm_views_map[aid_val].append(v)
+        except Exception:
+            pass
+
+    all_titleblocks = DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().ToElements()
+    sheet_tb_map = {}
+    for tb in all_titleblocks:
+        try:
+            s_id = tb.OwnerViewId
+            if s_id and s_id != DB.ElementId.InvalidElementId:
+                s_val = s_id.IntegerValue
+                if s_val not in sheet_tb_map:
+                    sheet_tb_map[s_val] = []
+                sheet_tb_map[s_val].append(tb)
+        except Exception:
+            pass
+
+    rows = []
+    for asm in sorted(assemblies, key=lambda x: get_type_name(doc.GetElement(x.GetTypeId())) or (x.Name if hasattr(x, 'Name') else '')):
+        aid_val = asm.Id.IntegerValue
+        views = asm_views_map.get(aid_val, [])
+        sheet = asm_sheet_map.get(aid_val, None)
+        titleblocks = sheet_tb_map.get(sheet.Id.IntegerValue, []) if sheet else []
+        rows.append(AssemblyRowModel(asm, views, sheet, titleblocks))
+
+    return rows
+
+# --- Modeless ExternalEvent Handler ---
+class AssemblyManagerEventHandler(UI.IExternalEventHandler):
+    """Cầu nối an toàn thực thi lệnh từ Modeless WPF Window vào Revit API Context."""
+    def __init__(self):
+        self._action = None
+        self._action_name = "AssemblyManagerAction"
+
+    def set_action(self, action, name="AssemblyManagerAction"):
+        self._action = action
+        self._action_name = name
+
+    def Execute(self, uiapp):
+        try:
+            if self._action:
+                act = self._action
+                self._action = None
+                act(uiapp)
+        except Exception as ex:
+            import traceback
+            print(traceback.format_exc())
+            forms.alert(u"Lỗi khi thực thi trong Revit:\n" + str(ex), title=u"Lỗi Revit API Context")
+
+    def GetName(self):
+        return self._action_name
+
+# --- WPF Modeless Dashboard Window ---
 class AssemblyManagerWindow(forms.WPFWindow):
-    def __init__(self, xaml_str, all_rows):
+    def __init__(self, xaml_str, all_rows, handler, ext_event):
         forms.WPFWindow.__init__(self, xaml_str, literal_string=True)
+        self.handler = handler
+        self.ext_event = ext_event
         self.all_rows = all_rows
         self.displayed_rows = list(all_rows)
         
@@ -290,6 +363,19 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.btnOpenSheet.Click += self.on_open_sheet
         self.lvAssemblies.MouseDoubleClick += self.on_listview_double_click
         self.btnClose.Click += self.on_close
+        self.Closed += self.on_window_closed
+
+    def on_window_closed(self, sender, args):
+        global _ACTIVE_MANAGER_WINDOW
+        _ACTIVE_MANAGER_WINDOW = None
+
+    def run_in_revit(self, action_func, name="AssemblyManagerAction"):
+        """Đẩy tác vụ vào hàng đợi ExternalEvent để Revit thực thi trong API Context."""
+        if self.handler and self.ext_event:
+            self.handler.set_action(action_func, name)
+            self.ext_event.Raise()
+        else:
+            action_func(revit.uiapp)
 
     def update_kpi(self):
         total = len(self.all_rows)
@@ -312,7 +398,6 @@ class AssemblyManagerWindow(forms.WPFWindow):
         
         filtered = []
         for r in self.all_rows:
-            # Check search
             matches_search = (
                 search_query in r.AssemblyName.lower() or
                 search_query in r.SheetNumber.lower() or
@@ -324,15 +409,6 @@ class AssemblyManagerWindow(forms.WPFWindow):
             if not matches_search:
                 continue
                 
-            # Check status filter
-            # 0: Tất cả Assembly
-            # 1: ⚡ Giai đoạn: IFC (Thi công)
-            # 2: 📝 Giai đoạn: IFA (Trình duyệt)
-            # 3: 📋 Giai đoạn: PREPARATION
-            # 4: ⚪ Chưa tick giai đoạn
-            # 5: ✅ Đã có Sheet
-            # 6: ⚠️ Chưa có Sheet
-            # 7: ❌ Chưa tạo View nào
             if filter_mode == 1:
                 if not r.IsIFC: continue
             elif filter_mode == 2:
@@ -365,9 +441,19 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.lvAssemblies.Items.Refresh()
 
     def on_refresh(self, sender, args):
-        self.Close()
-        # Relaunch main
-        main()
+        def do_refresh(uiapp):
+            uidoc = uiapp.ActiveUIDocument
+            if not uidoc: return
+            doc = uidoc.Document
+            new_rows = collect_assembly_rows(doc)
+            self.Dispatcher.Invoke(System.Action(lambda: self.post_refresh_done(new_rows)))
+
+        self.run_in_revit(do_refresh, "Refresh Assemblies")
+
+    def post_refresh_done(self, new_rows):
+        self.all_rows = new_rows
+        self.on_filter_changed(None, None)
+        self.update_kpi()
 
     def on_renumber(self, sender, args):
         checked = [r for r in self.displayed_rows if r.IsChecked]
@@ -388,17 +474,34 @@ class AssemblyManagerWindow(forms.WPFWindow):
         )
         if not confirm:
             return
-            
-        with revit.Transaction("Renumber Assemblies"):
-            for i, r in enumerate(checked):
-                new_name = sanitize_name("{}{:02d}".format(prefix, start_num + i))
-                asm_type = doc.GetElement(r.asm.GetTypeId())
-                if asm_type:
-                    final_name = set_type_name(asm_type, new_name)
-                    r.AssemblyName = final_name
-                                
+
+        plan = []
+        for i, r in enumerate(checked):
+            new_name = sanitize_name("{}{:02d}".format(prefix, start_num + i))
+            plan.append((r, r.asm.Id, new_name))
+
+        def do_renumber(uiapp):
+            uidoc = uiapp.ActiveUIDocument
+            if not uidoc: return
+            doc = uidoc.Document
+            with revit.Transaction("Renumber Assemblies"):
+                for r, asm_id, new_name in plan:
+                    asm = doc.GetElement(asm_id)
+                    if asm:
+                        asm_type = doc.GetElement(asm.GetTypeId())
+                        if asm_type:
+                            final_name = set_type_name(asm_type, new_name)
+                            r.AssemblyName = final_name
+                doc.Regenerate()
+            uidoc.RefreshActiveView()
+
+            self.Dispatcher.Invoke(System.Action(lambda: self.post_renumber_done(len(plan))))
+
+        self.run_in_revit(do_renumber, "Renumber Assemblies")
+
+    def post_renumber_done(self, count):
         self.lvAssemblies.Items.Refresh()
-        forms.alert(u"Đã đổi tên thành công cho {} Assembly!".format(len(checked)), title=u"Thành công")
+        forms.alert(u"Đã đổi tên thành công cho {} Assembly!".format(count), title=u"Thành công")
 
     def on_batch_set_issue(self, sender, args):
         checked = [r for r in self.displayed_rows if r.IsChecked and r.HasSheet]
@@ -429,22 +532,40 @@ class AssemblyManagerWindow(forms.WPFWindow):
         )
         if not confirm:
             return
-            
-        updated_count = 0
-        with revit.Transaction("Batch Set TitleBlock Issue Status"):
-            for r in checked:
-                for tb in r.titleblocks:
-                    set_titleblock_flag(tb, PARAM_NAMES_IFC, target_issue == "IFC")
-                    set_titleblock_flag(tb, PARAM_NAMES_IFA, target_issue == "IFA")
-                    set_titleblock_flag(tb, PARAM_NAMES_PREP, target_issue == "PREPARATION")
-                    updated_count += 1
-                r.update_issue_status()
-                
+
+        tb_plan = []
+        for r in checked:
+            tb_ids = [tb.Id for tb in r.titleblocks]
+            tb_plan.append((r, tb_ids))
+
+        def do_set_issue(uiapp):
+            uidoc = uiapp.ActiveUIDocument
+            if not uidoc: return
+            doc = uidoc.Document
+            updated_count = 0
+            with revit.Transaction("Batch Set TitleBlock Issue Status"):
+                for r, tb_ids in tb_plan:
+                    for tb_id in tb_ids:
+                        tb = doc.GetElement(tb_id)
+                        if tb:
+                            set_titleblock_flag(tb, PARAM_NAMES_IFC, target_issue == "IFC")
+                            set_titleblock_flag(tb, PARAM_NAMES_IFA, target_issue == "IFA")
+                            set_titleblock_flag(tb, PARAM_NAMES_PREP, target_issue == "PREPARATION")
+                            updated_count += 1
+                    r.update_issue_status()
+                doc.Regenerate()
+            uidoc.RefreshActiveView()
+
+            self.Dispatcher.Invoke(System.Action(lambda: self.post_issue_done(target_issue, len(tb_plan), updated_count)))
+
+        self.run_in_revit(do_set_issue, "Batch Set TitleBlock Issue Status")
+
+    def post_issue_done(self, target_issue, row_count, updated_count):
         self.update_kpi()
         self.lvAssemblies.Items.Refresh()
         forms.alert(
             u"Đã gán thành công giai đoạn '{}' cho {} bản vẽ Assembly (tổng {} Title Block)!".format(
-                target_issue, len(checked), updated_count
+                target_issue, row_count, updated_count
             ),
             title=u"Thành công"
         )
@@ -452,7 +573,6 @@ class AssemblyManagerWindow(forms.WPFWindow):
     def on_select_in_revit(self, sender, args):
         checked = [r for r in self.displayed_rows if r.IsChecked]
         if not checked:
-            # If none checked, take selected item in list
             if self.lvAssemblies.SelectedItem:
                 checked = [self.lvAssemblies.SelectedItem]
                 
@@ -460,20 +580,24 @@ class AssemblyManagerWindow(forms.WPFWindow):
             forms.alert(u"Vui lòng chọn ít nhất một Assembly trong bảng.", title=u"Thông báo")
             return
             
-        ids = List[DB.ElementId]([r.asm.Id for r in checked])
-        uidoc.Selection.SetElementIds(ids)
-        forms.alert(u"Đã chọn {} Assembly trên Revit Model.".format(len(checked)), title=u"Chọn thành công")
+        asm_ids = [r.asm.Id for r in checked]
+
+        def do_select(uiapp):
+            uidoc = uiapp.ActiveUIDocument
+            if not uidoc: return
+            ids = List[DB.ElementId](asm_ids)
+            uidoc.Selection.SetElementIds(ids)
+
+        self.run_in_revit(do_select, "Select Assemblies in Revit")
 
     def on_listview_double_click(self, sender, args):
         self.on_open_sheet(sender, args)
 
     def on_open_sheet(self, sender, args):
-        # 1. Ưu tiên hàng đang được click chọn (highlight) có Sheet
         target_row = self.lvAssemblies.SelectedItem
         if target_row and not target_row.sheet:
             target_row = None
 
-        # 2. Nếu không có hàng highlight có Sheet -> Lấy hàng được tích checkbox có Sheet
         if not target_row:
             checked_with_sheet = [r for r in self.displayed_rows if r.IsChecked and r.sheet]
             if checked_with_sheet:
@@ -487,66 +611,45 @@ class AssemblyManagerWindow(forms.WPFWindow):
                 forms.alert(u"Vui lòng nhấp chọn hoặc tích chọn 1 hàng có Sheet để mở bản vẽ.", title=u"Thông báo")
             return
 
-        try:
-            uidoc.ActiveView = target_row.sheet
-            self.Close()
-        except Exception as ex:
-            forms.alert(u"Không thể mở Sheet: " + str(ex), title=u"Lỗi")
+        sheet_id = target_row.sheet.Id
+
+        def do_open(uiapp):
+            uidoc = uiapp.ActiveUIDocument
+            if not uidoc: return
+            doc = uidoc.Document
+            sh = doc.GetElement(sheet_id)
+            if sh and isinstance(sh, DB.ViewSheet):
+                uidoc.ActiveView = sh
+
+        self.run_in_revit(do_open, "Open Sheet")
 
     def on_close(self, sender, args):
         self.Close()
 
-# --- Main Flow ---
+# --- Main Entry Point ---
 def main():
-    assemblies = DB.FilteredElementCollector(doc).OfClass(DB.AssemblyInstance).WhereElementIsNotElementType().ToElements()
-    if not assemblies:
-        UI.TaskDialog.Show("Thông báo", "Không tìm thấy Assembly nào trong dự án hiện tại.")
+    global _ACTIVE_MANAGER_WINDOW
+
+    # 1. Nếu cửa sổ Modeless đang mở sẵn -> Active và Focus lên màn hình
+    if _ACTIVE_MANAGER_WINDOW is not None:
+        try:
+            if _ACTIVE_MANAGER_WINDOW.IsLoaded:
+                _ACTIVE_MANAGER_WINDOW.WindowState = System.Windows.WindowState.Normal
+                _ACTIVE_MANAGER_WINDOW.Activate()
+                _ACTIVE_MANAGER_WINDOW.Focus()
+                return
+        except Exception:
+            _ACTIVE_MANAGER_WINDOW = None
+
+    doc = revit.doc
+    if not doc:
+        forms.alert(u"Không có tài liệu Revit nào đang mở.", title=u"Lỗi")
         return
 
-    # Map views and sheets to assemblies
-    all_views = DB.FilteredElementCollector(doc).OfClass(DB.View).WhereElementIsNotElementType().ToElements()
-    asm_views_map = {}
-    asm_sheet_map = {}
-    
-    for v in all_views:
-        try:
-            aid = getattr(v, "AssociatedAssemblyInstanceId", None)
-            if aid is None:
-                aid = getattr(v, "AssemblyInstanceId", DB.ElementId.InvalidElementId)
-                
-            if aid and aid != DB.ElementId.InvalidElementId:
-                aid_val = aid.IntegerValue
-                if isinstance(v, DB.ViewSheet):
-                    asm_sheet_map[aid_val] = v
-                else:
-                    if aid_val not in asm_views_map:
-                        asm_views_map[aid_val] = []
-                    asm_views_map[aid_val].append(v)
-        except Exception:
-            pass
-
-    # Collect all titleblocks in the document and map to sheet OwnerViewId
-    all_titleblocks = DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().ToElements()
-    sheet_tb_map = {}
-    for tb in all_titleblocks:
-        try:
-            s_id = tb.OwnerViewId
-            if s_id and s_id != DB.ElementId.InvalidElementId:
-                s_val = s_id.IntegerValue
-                if s_val not in sheet_tb_map:
-                    sheet_tb_map[s_val] = []
-                sheet_tb_map[s_val].append(tb)
-        except Exception:
-            pass
-
-    # Build row models
-    rows = []
-    for asm in sorted(assemblies, key=lambda x: get_type_name(doc.GetElement(x.GetTypeId())) or (x.Name if hasattr(x, 'Name') else '')):
-        aid_val = asm.Id.IntegerValue
-        views = asm_views_map.get(aid_val, [])
-        sheet = asm_sheet_map.get(aid_val, None)
-        titleblocks = sheet_tb_map.get(sheet.Id.IntegerValue, []) if sheet else []
-        rows.append(AssemblyRowModel(asm, views, sheet, titleblocks))
+    rows = collect_assembly_rows(doc)
+    if not rows:
+        UI.TaskDialog.Show("Thông báo", "Không tìm thấy Assembly nào trong dự án hiện tại.")
+        return
 
     ext_path = get_extension_path()
     ui_path = os.path.join(os.path.dirname(__file__), "ui.xaml")
@@ -557,8 +660,14 @@ def main():
     if xaml_str.startswith(u'\ufeff'):
         xaml_str = xaml_str[1:]
     
-    window = AssemblyManagerWindow(xaml_str, rows)
-    window.ShowDialog()
+    # 2. Khởi tạo ExternalEvent trong Revit API Context chính
+    handler = AssemblyManagerEventHandler()
+    ext_event = UI.ExternalEvent.Create(handler)
+
+    # 3. Mở cửa sổ Modeless (Chạy nền không chặn tương tác Revit)
+    window = AssemblyManagerWindow(xaml_str, rows, handler, ext_event)
+    _ACTIVE_MANAGER_WINDOW = window
+    window.Show()
 
 if __name__ == "__main__":
     main()
