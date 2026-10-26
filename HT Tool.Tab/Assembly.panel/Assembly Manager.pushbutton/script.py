@@ -58,7 +58,6 @@ class AssemblyManagerEventHandler(UI.IExternalEventHandler):
         self._action_name = name
 
     def Execute(self, uiapp):
-        import Autodesk.Revit.DB as DB
         import Autodesk.Revit.UI as UI
         try:
             if self._action:
@@ -76,82 +75,11 @@ class AssemblyManagerEventHandler(UI.IExternalEventHandler):
     def GetName(self):
         return self._action_name
 
-# --- Data Model for Assembly Item ---
+# --- Data Model for Assembly Item (Tự chứa toàn bộ phương thức, không phụ thuộc globals) ---
 class AssemblyRowModel(object):
-    def __init__(self, asm, asm_views, asm_sheet, titleblocks=None):
-        import Autodesk.Revit.DB as DB
-        self.asm = asm
-        self.doc = asm.Document
-        self.IsChecked = True
-        self.ElementId = asm.Id
-        self.titleblocks = titleblocks or []
-        
-        # Name
-        asm_type = self.doc.GetElement(asm.GetTypeId())
-        self.AssemblyName = AssemblyManagerWindow.get_type_name(asm_type) if asm_type else (asm.Name if hasattr(asm, 'Name') else 'Assembly')
-        
-        # Category
-        self.CategoryName = asm.Category.Name if asm.Category else "Assembly"
-        
-        # Member count
-        member_ids = asm.GetMemberIds()
-        self.MemberCount = len(member_ids)
-        
-        # Level from members
-        self.LevelName = ""
-        for mid in member_ids:
-            m = self.doc.GetElement(mid)
-            if m:
-                p_lvl = m.get_Parameter(DB.BuiltInParameter.WALL_BASE_CONSTRAINT) or m.get_Parameter(DB.BuiltInParameter.LEVEL_PARAM)
-                if p_lvl:
-                    lvl_elem = self.doc.GetElement(p_lvl.AsElementId())
-                    if lvl_elem:
-                        self.LevelName = lvl_elem.Name
-                        break
-                        
-        # Views & Sheet
-        self.ViewCount = len(asm_views)
-        self.sheet = asm_sheet
-        if asm_sheet:
-            self.SheetNumber = asm_sheet.SheetNumber
-            self.SheetName = asm_sheet.Name
-            self.StatusText = u"Đã có Sheet"
-            self.HasSheet = True
-        else:
-            self.SheetNumber = u"(Chưa có)"
-            self.SheetName = u"—"
-            self.HasSheet = False
-            if self.ViewCount > 0:
-                self.StatusText = u"Thiếu Sheet"
-            else:
-                self.StatusText = u"Chưa có View"
-
-        self.update_issue_status()
-
-    def update_issue_status(self):
-        if self.HasSheet:
-            self.IssueStatus = AssemblyManagerWindow.get_sheet_issue_status(self.titleblocks)
-            self.IsIFC = ("IFC" in self.IssueStatus)
-            self.IsIFA = ("IFA" in self.IssueStatus)
-            self.IsPREP = ("PREPARATION" in self.IssueStatus)
-        else:
-            self.IssueStatus = u"—"
-            self.IsIFC = False
-            self.IsIFA = False
-            self.IsPREP = False
-
-# --- WPF Modeless Dashboard Window ---
-class AssemblyManagerWindow(forms.WPFWindow):
     PARAM_NAMES_IFA = ["FOR APPROVAL", "FOR_APPROVAL", "APPROVAL", "IFA", "ISSUE FOR APPROVAL"]
     PARAM_NAMES_IFC = ["FOR CONSTRUCTION", "FOR_CONSTRUCTION", "CONSTRUCTION", "IFC", "ISSUE FOR CONSTRUCTION"]
     PARAM_NAMES_PREP = ["FOR PREPARATION", "FOR_PREPARATION", "PREPARATION", "PREOARATION", "ISSUE FOR PREPARATION"]
-
-    @staticmethod
-    def sanitize_name(raw_name):
-        if not raw_name:
-            return "Assembly"
-        cleaned = re.sub(r'[\\:\{\}\[\]\|;<>?\´`~*]', '_', raw_name.strip())
-        return cleaned if cleaned else "Assembly"
 
     @staticmethod
     def get_type_name(elem):
@@ -188,7 +116,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         import Autodesk.Revit.DB as DB
         if not elem or not target_name:
             return ""
-        cur = AssemblyManagerWindow.get_type_name(elem)
+        cur = AssemblyRowModel.get_type_name(elem)
         if cur == target_name:
             return cur
         new_name = target_name
@@ -290,9 +218,9 @@ class AssemblyManagerWindow(forms.WPFWindow):
             
         found_flags = []
         for tb in titleblocks:
-            is_ifc = AssemblyManagerWindow.check_titleblock_flag(tb, AssemblyManagerWindow.PARAM_NAMES_IFC)
-            is_ifa = AssemblyManagerWindow.check_titleblock_flag(tb, AssemblyManagerWindow.PARAM_NAMES_IFA)
-            is_prep = AssemblyManagerWindow.check_titleblock_flag(tb, AssemblyManagerWindow.PARAM_NAMES_PREP)
+            is_ifc = AssemblyRowModel.check_titleblock_flag(tb, AssemblyRowModel.PARAM_NAMES_IFC)
+            is_ifa = AssemblyRowModel.check_titleblock_flag(tb, AssemblyRowModel.PARAM_NAMES_IFA)
+            is_prep = AssemblyRowModel.check_titleblock_flag(tb, AssemblyRowModel.PARAM_NAMES_PREP)
             
             if is_ifc and "IFC" not in found_flags:
                 found_flags.append("IFC")
@@ -305,6 +233,78 @@ class AssemblyManagerWindow(forms.WPFWindow):
             return u"Chưa phân loại"
             
         return ", ".join(found_flags)
+
+    def __init__(self, asm, asm_views, asm_sheet, titleblocks=None):
+        import Autodesk.Revit.DB as DB
+        self.asm = asm
+        self.doc = asm.Document
+        self.IsChecked = True
+        self.ElementId = asm.Id
+        self.titleblocks = titleblocks or []
+        
+        # Name
+        asm_type = self.doc.GetElement(asm.GetTypeId())
+        self.AssemblyName = self.get_type_name(asm_type) if asm_type else (asm.Name if hasattr(asm, 'Name') else 'Assembly')
+        
+        # Category
+        self.CategoryName = asm.Category.Name if asm.Category else "Assembly"
+        
+        # Member count
+        member_ids = asm.GetMemberIds()
+        self.MemberCount = len(member_ids)
+        
+        # Level from members
+        self.LevelName = ""
+        for mid in member_ids:
+            m = self.doc.GetElement(mid)
+            if m:
+                p_lvl = m.get_Parameter(DB.BuiltInParameter.WALL_BASE_CONSTRAINT) or m.get_Parameter(DB.BuiltInParameter.LEVEL_PARAM)
+                if p_lvl:
+                    lvl_elem = self.doc.GetElement(p_lvl.AsElementId())
+                    if lvl_elem:
+                        self.LevelName = lvl_elem.Name
+                        break
+                        
+        # Views & Sheet
+        self.ViewCount = len(asm_views)
+        self.sheet = asm_sheet
+        if asm_sheet:
+            self.SheetNumber = asm_sheet.SheetNumber
+            self.SheetName = asm_sheet.Name
+            self.StatusText = u"Đã có Sheet"
+            self.HasSheet = True
+        else:
+            self.SheetNumber = u"(Chưa có)"
+            self.SheetName = u"—"
+            self.HasSheet = False
+            if self.ViewCount > 0:
+                self.StatusText = u"Thiếu Sheet"
+            else:
+                self.StatusText = u"Chưa có View"
+
+        self.update_issue_status()
+
+    def update_issue_status(self):
+        if self.HasSheet:
+            self.IssueStatus = self.get_sheet_issue_status(self.titleblocks)
+            self.IsIFC = ("IFC" in self.IssueStatus)
+            self.IsIFA = ("IFA" in self.IssueStatus)
+            self.IsPREP = ("PREPARATION" in self.IssueStatus)
+        else:
+            self.IssueStatus = u"—"
+            self.IsIFC = False
+            self.IsIFA = False
+            self.IsPREP = False
+
+# --- WPF Modeless Dashboard Window ---
+class AssemblyManagerWindow(forms.WPFWindow):
+    @staticmethod
+    def sanitize_name(raw_name):
+        import re
+        if not raw_name:
+            return "Assembly"
+        cleaned = re.sub(r'[\\:\{\}\[\]\|;<>?\´`~*]', '_', raw_name.strip())
+        return cleaned if cleaned else "Assembly"
 
     @staticmethod
     def collect_assembly_rows(doc):
@@ -349,7 +349,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
                 pass
 
         rows = []
-        for asm in sorted(assemblies, key=lambda x: AssemblyManagerWindow.get_type_name(doc.GetElement(x.GetTypeId())) or (x.Name if hasattr(x, 'Name') else '')):
+        for asm in sorted(assemblies, key=lambda x: AssemblyRowModel.get_type_name(doc.GetElement(x.GetTypeId())) or (x.Name if hasattr(x, 'Name') else '')):
             aid_val = asm.Id.IntegerValue
             views = asm_views_map.get(aid_val, [])
             sheet = asm_sheet_map.get(aid_val, None)
@@ -405,6 +405,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
             self.handler.set_action(action_func, name)
             self.ext_event.Raise()
         else:
+            import Autodesk.Revit.UI as UI
             action_func(revit.uiapp)
 
     def update_kpi(self):
@@ -476,7 +477,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
             uidoc = uiapp.ActiveUIDocument
             if not uidoc: return
             doc = uidoc.Document
-            new_rows = AssemblyManagerWindow.collect_assembly_rows(doc)
+            new_rows = win_self.collect_assembly_rows(doc)
             win_self.safe_ui_invoke(lambda: win_self.post_refresh_done(new_rows))
 
         self.run_in_revit(do_refresh, "Refresh Assemblies")
@@ -509,7 +510,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
 
         plan = []
         for i, r in enumerate(checked):
-            new_name = AssemblyManagerWindow.sanitize_name("{}{:02d}".format(prefix, start_num + i))
+            new_name = self.sanitize_name("{}{:02d}".format(prefix, start_num + i))
             plan.append((r, r.asm.Id, new_name))
 
         win_self = self
@@ -527,7 +528,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
                     if asm:
                         asm_type = doc.GetElement(asm.GetTypeId())
                         if asm_type:
-                            final_name = AssemblyManagerWindow.set_type_name(asm_type, new_name)
+                            final_name = r.set_type_name(asm_type, new_name)
                             r.AssemblyName = final_name
                 doc.Regenerate()
                 t.Commit()
@@ -596,9 +597,9 @@ class AssemblyManagerWindow(forms.WPFWindow):
                     for tb_id in tb_ids:
                         tb = doc.GetElement(tb_id)
                         if tb:
-                            AssemblyManagerWindow.set_titleblock_flag(tb, AssemblyManagerWindow.PARAM_NAMES_IFC, target_issue == "IFC")
-                            AssemblyManagerWindow.set_titleblock_flag(tb, AssemblyManagerWindow.PARAM_NAMES_IFA, target_issue == "IFA")
-                            AssemblyManagerWindow.set_titleblock_flag(tb, AssemblyManagerWindow.PARAM_NAMES_PREP, target_issue == "PREPARATION")
+                            r.set_titleblock_flag(tb, r.PARAM_NAMES_IFC, target_issue == "IFC")
+                            r.set_titleblock_flag(tb, r.PARAM_NAMES_IFA, target_issue == "IFA")
+                            r.set_titleblock_flag(tb, r.PARAM_NAMES_PREP, target_issue == "PREPARATION")
                             updated_count += 1
                     r.update_issue_status()
                 doc.Regenerate()
