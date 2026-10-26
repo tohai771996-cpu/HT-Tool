@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 import os
 import sys
 import clr
@@ -20,6 +20,25 @@ from pyrevit import revit, DB, UI, forms, script
 from pyrevit.forms import WPFWindow
 import System.Collections.ObjectModel
 
+# --- Safeguard pyRevit v7.0 contrast engine on unpatched workstations ---
+try:
+    if hasattr(forms, "WPFWindow"):
+        _orig_contrast = getattr(forms.WPFWindow, "apply_contrast_foregrounds", None)
+        if _orig_contrast:
+            def _safe_contrast(self):
+                try:
+                    res = self.Resources
+                    if res:
+                        fg = res["pyRevitWindowForegroundBrush"]
+                        bg = res["pyRevitWindowBackgroundBrush"]
+                        if fg is None or not hasattr(fg, "Color") or bg is None or not hasattr(bg, "Color"):
+                            return
+                        _orig_contrast(self)
+                except Exception:
+                    pass
+            forms.WPFWindow.apply_contrast_foregrounds = _safe_contrast
+except Exception:
+    pass
 doc = revit.doc
 uidoc = revit.uidoc
 logger = script.get_logger()

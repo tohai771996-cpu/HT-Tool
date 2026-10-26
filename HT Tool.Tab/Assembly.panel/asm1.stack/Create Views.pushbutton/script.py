@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 __title__ = "Create Views"
 __doc__ = """Tùy chọn tạo Views và Sheet cho Precast Wall Panels.
 Tự động quy hoạch vị trí Viewport theo lưới chuẩn Precast hoặc đồng bộ chính xác từ Sheet mẫu."""
@@ -15,6 +15,25 @@ from System.Collections.Generic import List
 from System.Windows.Controls import CheckBox, ComboBox, TextBlock, StackPanel, Orientation
 from System.Windows import Thickness, VerticalAlignment
 
+# --- Safeguard pyRevit v7.0 contrast engine on unpatched workstations ---
+try:
+    if hasattr(forms, "WPFWindow"):
+        _orig_contrast = getattr(forms.WPFWindow, "apply_contrast_foregrounds", None)
+        if _orig_contrast:
+            def _safe_contrast(self):
+                try:
+                    res = self.Resources
+                    if res:
+                        fg = res["pyRevitWindowForegroundBrush"]
+                        bg = res["pyRevitWindowBackgroundBrush"]
+                        if fg is None or not hasattr(fg, "Color") or bg is None or not hasattr(bg, "Color"):
+                            return
+                        _orig_contrast(self)
+                except Exception:
+                    pass
+            forms.WPFWindow.apply_contrast_foregrounds = _safe_contrast
+except Exception:
+    pass
 doc = revit.doc
 uidoc = revit.uidoc
 

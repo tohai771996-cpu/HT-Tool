@@ -1,4 +1,4 @@
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+﻿<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Create Assembly — Precast Wall Panels"
         Height="620" Width="840"
@@ -14,6 +14,11 @@
                 <ResourceDictionary Source="%EXTENSION_PATH%\ResourcesXAML\MaterialTheme.xaml"/>
                 <ResourceDictionary Source="%EXTENSION_PATH%\ResourcesXAML\ListView.xaml"/>
             </ResourceDictionary.MergedDictionaries>
+            <!-- pyRevit v7 Contrast Protection -->
+            <Color x:Key="pyRevitWindowForegroundColor">#0F172A</Color>
+            <SolidColorBrush x:Key="pyRevitWindowForegroundBrush" Color="#0F172A"/>
+            <Color x:Key="pyRevitWindowBackgroundColor">#F8FAFC</Color>
+            <SolidColorBrush x:Key="pyRevitWindowBackgroundBrush" Color="#F8FAFC"/>
 
             <Style x:Key="HeaderTextStyle" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="15"/>
