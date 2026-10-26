@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 __title__ = "Assembly Manager"
 __doc__ = """Bảng điều khiển quản lý toàn bộ các Assembly trong dự án.
 Theo dõi tiến độ tạo View/Sheet, đánh số hiệu hàng loạt và tương tác trực tiếp với Revit Model."""
@@ -284,9 +284,11 @@ def main():
     ext_path = get_extension_path()
     ui_path = os.path.join(os.path.dirname(__file__), "ui.xaml")
     
-    with codecs.open(ui_path, 'r', 'utf-8') as f:
+    with codecs.open(ui_path, 'r', 'utf-8-sig') as f:
         xaml_str = f.read()
-    xaml_str = xaml_str.replace('%EXTENSION_PATH%', ext_path)
+    xaml_str = xaml_str.replace('%EXTENSION_PATH%', ext_path).strip()
+    if xaml_str.startswith(u'\ufeff'):
+        xaml_str = xaml_str[1:]
     
     window = AssemblyManagerWindow(xaml_str, rows)
     window.ShowDialog()

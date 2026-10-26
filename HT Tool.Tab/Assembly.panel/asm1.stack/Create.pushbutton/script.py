@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 __title__ = "Create Assembly"
 __doc__ = """Tạo Assembly thông minh cho Precast Wall Panels.
 Hỗ trợ tạo đơn lẻ hoặc quét hàng loạt (Batch Mode), tự động phân tách từng tấm tường
@@ -420,9 +420,11 @@ def main():
             m_val = p_mark.AsString().strip() if (p_mark and p_mark.AsString()) else "Wall_{}".format(w.Id.IntegerValue)
             wall_items.append(WallItemModel(w, sanitize_name(m_val)))
             
-        with codecs.open(ui_path, 'r', 'utf-8') as f:
+        with codecs.open(ui_path, 'r', 'utf-8-sig') as f:
             xaml_str = f.read()
-        xaml_str = xaml_str.replace('%EXTENSION_PATH%', ext_path)
+        xaml_str = xaml_str.replace('%EXTENSION_PATH%', ext_path).strip()
+        if xaml_str.startswith(u'\ufeff'):
+            xaml_str = xaml_str[1:]
         
         window = CreateAssemblyBatchWindow(xaml_str, wall_items, cfg)
         window.ShowDialog()

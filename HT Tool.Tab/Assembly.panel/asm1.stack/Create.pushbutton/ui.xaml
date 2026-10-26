@@ -1,4 +1,4 @@
-﻿<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Create Assembly — Precast Wall Panels"
         Height="620" Width="840"
@@ -67,7 +67,7 @@
                 <StackPanel Grid.Column="0">
                     <TextBlock Text="Create Precast Wall Assemblies" Style="{StaticResource HeaderTextStyle}"/>
                     <TextBlock x:Name="lblBannerSub" 
-                               Text="Tự động phân tách từng tấm tường và gom bản mã, phụ kiện, cốt thép lân cận." 
+                               Text="Tự động phân tích từng tấm tường và gom bản mã, phụ kiện, cốt thép lân cận." 
                                Style="{StaticResource SubHeaderTextStyle}" Margin="0,3,0,0"/>
                 </StackPanel>
 
@@ -95,27 +95,36 @@
                     <TextBlock Text="Danh sách tấm tường phát hiện được trong vùng chọn:" Style="{StaticResource SectionTitleStyle}" Margin="0"/>
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
                         <Button x:Name="btnSelectAll" Content="Chọn tất cả" Width="85" Height="24" FontSize="11"
-                                Background="#F1F5F9" Foreground="#475569" BorderBrush="#CBD5E1" Margin="0,0,6,0"/>
-                        <Button x:Name="btnDeselectAll" Content="Bỏ chọn" Width="85" Height="24" FontSize="11"
-                                Background="#F1F5F9" Foreground="#475569" BorderBrush="#CBD5E1"/>
+                                Background="#F1F5F9" Foreground="#334155" BorderBrush="#CBD5E1" Margin="0,0,6,0"/>
+                        <Button x:Name="btnDeselectAll" Content="Bỏ chọn" Width="70" Height="24" FontSize="11"
+                                Background="#F1F5F9" Foreground="#334155" BorderBrush="#CBD5E1"/>
                     </StackPanel>
                 </Grid>
 
-                <!-- Walls ListView -->
-                <ListView x:Name="lvWalls" Grid.Row="1" BorderBrush="#CBD5E1" BorderThickness="1"
-                          ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                <!-- Wall Items ListView -->
+                <ListView Grid.Row="1" x:Name="lvWalls" BorderThickness="1" BorderBrush="#E2E8F0"
+                          ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                     <ListView.View>
                         <GridView>
-                            <GridViewColumn Width="45">
+                            <GridViewColumn Header="" Width="40">
                                 <GridViewColumn.CellTemplate>
                                     <DataTemplate>
-                                        <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" HorizontalAlignment="Center"/>
+                                        <CheckBox IsChecked="{Binding IsChecked}" HorizontalAlignment="Center"/>
                                     </DataTemplate>
                                 </GridViewColumn.CellTemplate>
                             </GridViewColumn>
-                            <GridViewColumn Header="Mark Tường" Width="120" DisplayMemberBinding="{Binding Mark}"/>
-                            <GridViewColumn Header="Assembly Name" Width="150" DisplayMemberBinding="{Binding AssemblyName}"/>
-                            <GridViewColumn Header="Loại Tường (Wall Type)" Width="190" DisplayMemberBinding="{Binding WallType}"/>
+                            <GridViewColumn Header="Assembly Name" Width="170">
+                                <GridViewColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <TextBox Text="{Binding AssemblyName, UpdateSourceTrigger=PropertyChanged}" 
+                                                 Width="155" Height="22" VerticalContentAlignment="Center" FontSize="11"
+                                                 FontWeight="SemiBold" Foreground="#0284C7"/>
+                                    </DataTemplate>
+                                </GridViewColumn.CellTemplate>
+                            </GridViewColumn>
+                            <GridViewColumn Header="Mark" Width="90" DisplayMemberBinding="{Binding Mark}"/>
+                            <GridViewColumn Header="Type Mark" Width="100" DisplayMemberBinding="{Binding TypeMark}"/>
+                            <GridViewColumn Header="Wall Type" Width="180" DisplayMemberBinding="{Binding WallType}"/>
                             <GridViewColumn Header="Tầng (Level)" Width="120" DisplayMemberBinding="{Binding LevelName}"/>
                             <GridViewColumn Header="ID" Width="80" DisplayMemberBinding="{Binding ElementId}"/>
                         </GridView>

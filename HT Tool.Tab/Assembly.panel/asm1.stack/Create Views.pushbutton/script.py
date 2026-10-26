@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 __title__ = "Create Views"
 __doc__ = """Tùy chọn tạo Views và Sheet cho Precast Wall Panels.
 Tự động quy hoạch vị trí Viewport theo lưới chuẩn Precast hoặc đồng bộ chính xác từ Sheet mẫu."""
@@ -379,9 +379,11 @@ cfg = script.get_config("CreateAssemblyViewsPro")
 ext_path = get_extension_path()
 ui_path = os.path.join(os.path.dirname(__file__), "ui.xaml")
 
-with codecs.open(ui_path, 'r', 'utf-8') as f:
+with codecs.open(ui_path, 'r', 'utf-8-sig') as f:
     xaml_str = f.read()
-xaml_str = xaml_str.replace('%EXTENSION_PATH%', ext_path)
+xaml_str = xaml_str.replace('%EXTENSION_PATH%', ext_path).strip()
+if xaml_str.startswith(u'\ufeff'):
+    xaml_str = xaml_str[1:]
 
 ui = CreateViewsWindow(xaml_str, view_keys, template_items, titleblock_items, sheet_items, cfg)
 ui.ShowDialog()
