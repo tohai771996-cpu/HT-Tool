@@ -1,0 +1,146 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Smart View Scale — HT Tool"
+        Height="480" Width="480"
+        WindowStartupLocation="CenterScreen"
+        Background="#F8FAFC"
+        FontFamily="Segoe UI"
+        ResizeMode="NoResize">
+
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="%EXTENSION_PATH%\ResourcesXAML\MaterialTheme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <!-- pyRevit v7 Contrast Protection -->
+            <Color x:Key="pyRevitWindowForegroundColor">#0F172A</Color>
+            <SolidColorBrush x:Key="pyRevitWindowForegroundBrush" Color="#0F172A"/>
+            <Color x:Key="pyRevitWindowBackgroundColor">#F8FAFC</Color>
+            <SolidColorBrush x:Key="pyRevitWindowBackgroundBrush" Color="#F8FAFC"/>
+
+            <Style x:Key="CardStyle" TargetType="Border">
+                <Setter Property="Background" Value="#FFFFFF"/>
+                <Setter Property="BorderBrush" Value="#E2E8F0"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="CornerRadius" Value="6"/>
+                <Setter Property="Padding" Value="14"/>
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- HEADER -->
+        <Border Grid.Row="0" Style="{StaticResource CardStyle}" Margin="0,0,0,12" Background="#F0FDF4" BorderBrush="#BBF7D0">
+            <StackPanel>
+                <TextBlock Text="Smart View Scale Changer" FontSize="15" FontWeight="Bold" Foreground="#166534"/>
+                <TextBlock Text="Đổi tỷ lệ bản vẽ mà vẫn giữ nguyên vị trí, khoảng cách Dim và Text in trên giấy theo mép cấu kiện." 
+                           FontSize="11" Foreground="#15803D" Margin="0,3,0,0" TextWrapping="Wrap"/>
+            </StackPanel>
+        </Border>
+
+        <!-- CURRENT VIEW INFO & SCALE SELECT -->
+        <Border Grid.Row="1" Style="{StaticResource CardStyle}" Margin="0,0,0,12">
+            <StackPanel>
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="Khung nhìn hiện hành:" FontSize="10" Foreground="#64748B"/>
+                        <TextBlock x:Name="lblViewName" Text="View Name" FontSize="13" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                    <Border Grid.Column="1" Background="#E0F2FE" BorderBrush="#BAE6FD" BorderThickness="1" CornerRadius="4" Padding="8,4" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Tỷ lệ: " FontSize="11" Foreground="#0369A1"/>
+                            <TextBlock x:Name="lblCurrentScale" Text="1:50" FontSize="12" FontWeight="Bold" Foreground="#0284C7"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <Separator Background="#F1F5F9" Margin="0,0,0,10"/>
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="130"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Chọn tỷ lệ mới:" FontSize="11" FontWeight="SemiBold" Foreground="#334155" VerticalAlignment="Center"/>
+                    <Grid Grid.Column="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="cboTargetScale" Height="28" FontSize="11" VerticalContentAlignment="Center">
+                            <ComboBoxItem Content="1:10"/>
+                            <ComboBoxItem Content="1:15"/>
+                            <ComboBoxItem Content="1:20"/>
+                            <ComboBoxItem Content="1:25" IsSelected="True"/>
+                            <ComboBoxItem Content="1:30"/>
+                            <ComboBoxItem Content="1:40"/>
+                            <ComboBoxItem Content="1:50"/>
+                            <ComboBoxItem Content="1:75"/>
+                            <ComboBoxItem Content="1:100"/>
+                            <ComboBoxItem Content="Tùy chỉnh (Custom)..."/>
+                        </ComboBox>
+                        <TextBox x:Name="txtCustomScale" Grid.Column="1" Width="60" Height="28" FontSize="11" 
+                                 VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
+                                 Margin="6,0,0,0" Visibility="Collapsed" ToolTip="Nhập tỷ lệ mẫu (VD: 25 cho 1:25)"/>
+                    </Grid>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- OPTIONS CHECKLIST -->
+        <Border Grid.Row="2" Style="{StaticResource CardStyle}" Margin="0,0,0,12">
+            <StackPanel>
+                <TextBlock Text="Tùy chọn xử lý đối tượng 2D:" FontSize="11" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,0,8"/>
+
+                <CheckBox x:Name="chkMoveDim" IsChecked="True" Margin="0,0,0,6">
+                    <TextBlock Text="Di chuyển Dimension (Offset theo mép bê tông gần nhất)" FontSize="11" Foreground="#334155"/>
+                </CheckBox>
+
+                <CheckBox x:Name="chkMoveText" IsChecked="True" Margin="0,0,0,6">
+                    <TextBlock Text="Di chuyển Text Note (Điểm đặt &amp; giữ nguyên khổ dòng)" FontSize="11" Foreground="#334155"/>
+                </CheckBox>
+
+                <CheckBox x:Name="chkMoveTags" IsChecked="True" Margin="0,0,0,6">
+                    <TextBlock Text="Di chuyển Tag cấu kiện (Mác thép, bản mã, nhãn panel)" FontSize="11" Foreground="#334155"/>
+                </CheckBox>
+
+                <CheckBox x:Name="chkUpdateCrop" IsChecked="True">
+                    <TextBlock Text="Tự động mở rộng &amp; bao trọn Crop Region theo tỷ lệ mới" FontSize="11" Foreground="#334155"/>
+                </CheckBox>
+            </StackPanel>
+        </Border>
+
+        <!-- TIP CALLOUT -->
+        <Border Grid.Row="3" Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="4" Padding="10,8" Margin="0,0,0,12" VerticalAlignment="Top">
+            <TextBlock Text="💡 Gợi ý: Thuật toán tự động đo khoảng cách từ mép bê tông của tấm ra các chuỗi Dim. Khi đổi tỷ lệ, khoảng cách in trên giấy (mm) được giữ nguyên tuyệt đối."
+                       FontSize="10.5" Foreground="#64748B" TextWrapping="Wrap"/>
+        </Border>
+
+        <!-- BUTTONS -->
+        <Grid Grid.Row="4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="btnApply" Content="Áp dụng Đổi tỷ lệ" Width="140" Height="32" FontSize="11" FontWeight="Bold"
+                        Background="#0284C7" Foreground="#FFFFFF" BorderBrush="#0369A1" Margin="0,0,8,0"/>
+                <Button x:Name="btnClose" Content="Đóng" Width="80" Height="32" FontSize="11"
+                        Background="#F1F5F9" Foreground="#64748B" BorderBrush="#CBD5E1"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>
