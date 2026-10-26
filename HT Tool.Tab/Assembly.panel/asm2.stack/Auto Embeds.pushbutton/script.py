@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 __title__ = "Auto Embeds"
 __doc__ = """Tự động tìm kiếm và bổ sung toàn bộ bản mã, phụ kiện kết nối, cốt thép lân cận vào các Assembly được chọn.
 Cách dùng: Chọn 1 hoặc nhiều Assembly, sau đó bấm nút này."""
@@ -9,6 +9,66 @@ import sys
 
 doc = revit.doc
 uidoc = revit.uidoc
+
+# --- Check if element is physically inside/touching host wall prism ---
+def is_element_in_wall_zone(elem, host_wall, tol_ft):
+    try:
+        cand_box = elem.get_BoundingBox(None)
+        wall_box = host_wall.get_BoundingBox(None)
+        if not cand_box or not wall_box:
+            return False
+
+        # 1. Coarse AABB check
+        if (cand_box.Max.X < wall_box.Min.X - tol_ft) or (cand_box.Min.X > wall_box.Max.X + tol_ft):
+            return False
+        if (cand_box.Max.Y < wall_box.Min.Y - tol_ft) or (cand_box.Min.Y > wall_box.Max.Y + tol_ft):
+            return False
+        if (cand_box.Max.Z < wall_box.Min.Z - tol_ft) or (cand_box.Min.Z > wall_box.Max.Z + tol_ft):
+            return False
+
+        # 2. Precise analytical vector projection for Walls
+        if isinstance(host_wall, DB.Wall) and hasattr(host_wall, "Location") and hasattr(host_wall.Location, "Curve"):
+            curve = host_wall.Location.Curve
+            if isinstance(curve, DB.Line):
+                p1 = curve.GetEndPoint(0)
+                p2 = curve.GetEndPoint(1)
+                dx = p2.X - p1.X
+                dy = p2.Y - p1.Y
+                length = (dx * dx + dy * dy) ** 0.5
+                if length > 1e-6:
+                    ux = dx / length
+                    uy = dy / length
+                    nx = -uy
+                    ny = ux
+                    half_width = (host_wall.Width / 2.0) if hasattr(host_wall, "Width") else 0.5
+
+                    cand_cx = (cand_box.Min.X + cand_box.Max.X) / 2.0
+                    cand_cy = (cand_box.Min.Y + cand_box.Max.Y) / 2.0
+                    vx = cand_cx - p1.X
+                    vy = cand_cy - p1.Y
+
+                    d_along = vx * ux + vy * uy
+                    d_perp = abs(vx * nx + vy * ny)
+
+                    cand_hx = (cand_box.Max.X - cand_box.Min.X) / 2.0
+                    cand_hy = (cand_box.Max.Y - cand_box.Min.Y) / 2.0
+                    extent_along = abs(cand_hx * ux) + abs(cand_hy * uy)
+                    extent_perp = abs(cand_hx * nx) + abs(cand_hy * ny)
+
+                    # Check along wall
+                    min_along = d_along - extent_along
+                    max_along = d_along + extent_along
+                    if max_along < -tol_ft or min_along > length + tol_ft:
+                        return False
+
+                    # Check perpendicular to wall
+                    min_perp = d_perp - extent_perp
+                    if min_perp > half_width + tol_ft:
+                        return False
+
+        return True
+    except Exception:
+        return False
 
 def main():
     selection = revit.get_selection()
@@ -59,7 +119,7 @@ def main():
                 if not member_ids:
                     continue
                     
-                # Tính BoundingBox bao quát toàn bộ assembly hiện tại
+                host_wall = None
                 min_x, min_y, min_z = float("inf"), float("inf"), float("inf")
                 max_x, max_y, max_z = float("-inf"), float("-inf"), float("-inf")
                 has_box = False
@@ -67,6 +127,9 @@ def main():
                 for m_id in member_ids:
                     m = doc.GetElement(m_id)
                     if m:
+                        if not host_wall and m.Category and m.Category.Id.IntegerValue == DB.ElementId(DB.BuiltInCategory.OST_Walls).IntegerValue:
+                            host_wall = m
+                            
                         b = m.get_BoundingBox(None)
                         if b:
                             has_box = True
@@ -103,6 +166,10 @@ def main():
                     if cand.AssemblyInstanceId != DB.ElementId.InvalidElementId:
                         continue
                     if cand.Category is None or cand.Category.CategoryType != DB.CategoryType.Model:
+                        continue
+                        
+                    # Geometric check if host wall exists
+                    if host_wall and not is_element_in_wall_zone(cand, host_wall, tol_ft):
                         continue
                         
                     elements_to_add.Add(cand.Id)

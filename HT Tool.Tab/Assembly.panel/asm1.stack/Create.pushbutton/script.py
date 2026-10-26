@@ -193,13 +193,73 @@ class CreateAssemblyBatchWindow(forms.WPFWindow):
         self.Close()
 
 # --- Auto-Detect Embeds and Rebar ---
+# --- Check if element is physically inside/touching host wall prism ---
+def is_element_in_wall_zone(elem, host_wall, tol_ft):
+    try:
+        cand_box = elem.get_BoundingBox(None)
+        wall_box = host_wall.get_BoundingBox(None)
+        if not cand_box or not wall_box:
+            return False
+
+        # 1. Coarse AABB check
+        if (cand_box.Max.X < wall_box.Min.X - tol_ft) or (cand_box.Min.X > wall_box.Max.X + tol_ft):
+            return False
+        if (cand_box.Max.Y < wall_box.Min.Y - tol_ft) or (cand_box.Min.Y > wall_box.Max.Y + tol_ft):
+            return False
+        if (cand_box.Max.Z < wall_box.Min.Z - tol_ft) or (cand_box.Min.Z > wall_box.Max.Z + tol_ft):
+            return False
+
+        # 2. Precise analytical vector projection for Walls
+        if isinstance(host_wall, DB.Wall) and hasattr(host_wall, "Location") and hasattr(host_wall.Location, "Curve"):
+            curve = host_wall.Location.Curve
+            if isinstance(curve, DB.Line):
+                p1 = curve.GetEndPoint(0)
+                p2 = curve.GetEndPoint(1)
+                dx = p2.X - p1.X
+                dy = p2.Y - p1.Y
+                length = (dx * dx + dy * dy) ** 0.5
+                if length > 1e-6:
+                    ux = dx / length
+                    uy = dy / length
+                    nx = -uy
+                    ny = ux
+                    half_width = (host_wall.Width / 2.0) if hasattr(host_wall, "Width") else 0.5
+
+                    cand_cx = (cand_box.Min.X + cand_box.Max.X) / 2.0
+                    cand_cy = (cand_box.Min.Y + cand_box.Max.Y) / 2.0
+                    vx = cand_cx - p1.X
+                    vy = cand_cy - p1.Y
+
+                    d_along = vx * ux + vy * uy
+                    d_perp = abs(vx * nx + vy * ny)
+
+                    cand_hx = (cand_box.Max.X - cand_box.Min.X) / 2.0
+                    cand_hy = (cand_box.Max.Y - cand_box.Min.Y) / 2.0
+                    extent_along = abs(cand_hx * ux) + abs(cand_hy * uy)
+                    extent_perp = abs(cand_hx * nx) + abs(cand_hy * ny)
+
+                    # Check along wall
+                    min_along = d_along - extent_along
+                    max_along = d_along + extent_along
+                    if max_along < -tol_ft or min_along > length + tol_ft:
+                        return False
+
+                    # Check perpendicular to wall
+                    min_perp = d_perp - extent_perp
+                    if min_perp > half_width + tol_ft:
+                        return False
+
+        return True
+    except Exception:
+        return False
+
 def find_neighboring_embeds(host_element, tolerance_mm, include_embeds, include_rebar, claimed_ids):
     embed_ids = []
     bbox = host_element.get_BoundingBox(None)
     if not bbox:
         return embed_ids
         
-    tol_ft = max(tolerance_mm, 5.0) / 304.8
+    tol_ft = max(tolerance_mm, 0.0) / 304.8
     min_pt = DB.XYZ(bbox.Min.X - tol_ft, bbox.Min.Y - tol_ft, bbox.Min.Z - tol_ft)
     max_pt = DB.XYZ(bbox.Max.X + tol_ft, bbox.Max.Y + tol_ft, bbox.Max.Z + tol_ft)
     outline = DB.Outline(min_pt, max_pt)
@@ -248,6 +308,9 @@ def find_neighboring_embeds(host_element, tolerance_mm, include_embeds, include_
         if cand.Category is None or cand.Category.CategoryType != DB.CategoryType.Model:
             continue
             
+        if not is_element_in_wall_zone(cand, host_element, tol_ft):
+            continue
+
         embed_ids.append(cand.Id)
         claimed_ids.add(cand.Id.IntegerValue)
         
@@ -338,6 +401,7 @@ def main():
             for item in active_items:
                 host_wall = item.wall
                 target_name = item.AssemblyName
+                tol_ft = max(window.tolerance_mm, 0.0) / 304.8
                 
                 # Gom phụ kiện lân cận
                 embed_ids = find_neighboring_embeds(
@@ -352,9 +416,10 @@ def main():
                 # Thêm cả các cấu kiện phụ được chọn tay ban đầu nếu chưa ai nhận
                 for o_el in other_elements:
                     if o_el.Id.IntegerValue not in claimed_ids:
-                        embed_ids.append(o_el.Id)
-                        claimed_ids.add(o_el.Id.IntegerValue)
-                        total_embeds_count += 1
+                        if is_element_in_wall_zone(o_el, host_wall, tol_ft):
+                            embed_ids.append(o_el.Id)
+                            claimed_ids.add(o_el.Id.IntegerValue)
+                            total_embeds_count += 1
                         
                 members = List[DB.ElementId]()
                 members.Add(host_wall.Id)
