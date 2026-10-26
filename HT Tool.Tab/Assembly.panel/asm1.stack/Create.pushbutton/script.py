@@ -472,6 +472,8 @@ def quick_create_manual(selection):
     if not mark_val:
         mark_val = "Assembly_{}".format(main_elem.Id.IntegerValue if main_elem else "1")
 
+    existing_types_map = {t.Id.IntegerValue: t.Name for t in DB.FilteredElementCollector(doc).OfClass(DB.AssemblyType).ToElements()}
+
     tg = DB.TransactionGroup(doc, "Quick Create Assembly")
     tg.Start()
     try:
@@ -480,27 +482,49 @@ def quick_create_manual(selection):
         assembly = DB.AssemblyInstance.Create(doc, valid_ids, naming_cat_id)
         t1.Commit()
 
-        t2 = DB.Transaction(doc, "Rename Type")
-        t2.Start()
-        asm_type = doc.GetElement(assembly.GetTypeId())
-        if asm_type:
-            new_name = mark_val
-            counter = 1
-            while True:
-                try:
-                    asm_type.Name = new_name
-                    break
-                except Exception:
-                    new_name = "{}_{}".format(mark_val, counter)
-                    counter += 1
-                    if counter > 99:
-                        break
-        t2.Commit()
+        type_id = assembly.GetTypeId()
+        is_matched = (type_id.IntegerValue in existing_types_map)
 
-        uidoc.Selection.SetElementIds(List[DB.ElementId]([assembly.Id]))
-        tg.Assimilate()
-        forms.alert(u"Tạo thành công Assembly: {}\n(Gồm {} cấu kiện)".format(
-            asm_type.Name if asm_type else mark_val, valid_ids.Count), title="Thành công")
+        if is_matched:
+            existing_name = existing_types_map[type_id.IntegerValue]
+            t_mark = DB.Transaction(doc, "Set Instance Mark")
+            t_mark.Start()
+            p_inst_mark = assembly.get_Parameter(DB.BuiltInParameter.ALL_MODEL_MARK)
+            if p_inst_mark and not p_inst_mark.IsReadOnly:
+                p_inst_mark.Set(mark_val)
+            t_mark.Commit()
+
+            uidoc.Selection.SetElementIds(List[DB.ElementId]([assembly.Id]))
+            tg.Assimilate()
+
+            msg = u"Tạo thành công Assembly (gồm {} cấu kiện)!\n\n".format(valid_ids.Count)
+            msg += u"⚠️ THÔNG BÁO TRÙNG ASSEMBLY:\n"
+            msg += u"Cấu kiện này có hình học và chi tiết GIỐNG HỆT với Assembly đã có sẵn là '{}'.\n".format(existing_name)
+            msg += u"Revit đã tự động gộp cấu kiện này vào chung Assembly Type '{}' (Số lượng: 2 tấm trở lên).\n\n".format(existing_name)
+            msg += u"Mã định danh riêng '{}' đã được lưu vào tham biến Mark của tấm tường này.".format(mark_val)
+            forms.alert(msg, title="Thông báo trùng Assembly Type")
+        else:
+            t2 = DB.Transaction(doc, "Rename Type")
+            t2.Start()
+            asm_type = doc.GetElement(assembly.GetTypeId())
+            if asm_type:
+                new_name = mark_val
+                counter = 1
+                while True:
+                    try:
+                        asm_type.Name = new_name
+                        break
+                    except Exception:
+                        new_name = "{}_{}".format(mark_val, counter)
+                        counter += 1
+                        if counter > 99:
+                            break
+            t2.Commit()
+
+            uidoc.Selection.SetElementIds(List[DB.ElementId]([assembly.Id]))
+            tg.Assimilate()
+            forms.alert(u"Tạo thành công Assembly: {}\n(Gồm {} cấu kiện)".format(
+                asm_type.Name if asm_type else mark_val, valid_ids.Count), title="Thành công")
     except Exception as ex:
         tg.RollBack()
         forms.alert(u"Lỗi khi tạo Assembly:\n{}".format(str(ex)), title="Lỗi")
@@ -611,6 +635,8 @@ def main():
         claimed_ids = set()
         created_assembly_ids = []
         skipped_names = []
+        existing_types_map = {t.Id.IntegerValue: t.Name for t in DB.FilteredElementCollector(doc).OfClass(DB.AssemblyType).ToElements()}
+        matched_warnings = []
         
         tg = DB.TransactionGroup(doc, "Batch Create Precast Assemblies")
         tg.Start()
@@ -682,23 +708,41 @@ def main():
                 assembly = DB.AssemblyInstance.Create(doc, members, naming_cat_id)
                 t1.Commit()
                 
-                # BƯỚC 2: Đổi tên Assembly Type
-                t2 = DB.Transaction(doc, "Rename Assembly Type")
-                t2.Start()
-                asm_type = doc.GetElement(assembly.GetTypeId())
-                if asm_type:
-                    new_name = target_name
-                    counter = 1
-                    while True:
-                        try:
-                            asm_type.Name = new_name
-                            break
-                        except Exception:
-                            new_name = "{}_{}".format(target_name, counter)
-                            counter += 1
-                            if counter > 99:
+                type_id = assembly.GetTypeId()
+                is_matched = (type_id.IntegerValue in existing_types_map)
+                
+                if is_matched:
+                    existing_type_name = existing_types_map[type_id.IntegerValue]
+                    matched_warnings.append(u"• Tường '{}' (ID: {}) -> Trùng hình học với Assembly '{}' (Revit gộp chung Type '{}')".format(
+                        target_name, host_wall.Id.IntegerValue, existing_type_name, existing_type_name
+                    ))
+                    # Gán Mark riêng cho Instance để quản lý trên mặt bằng
+                    t_mark = DB.Transaction(doc, "Set Instance Mark")
+                    t_mark.Start()
+                    p_inst_mark = assembly.get_Parameter(DB.BuiltInParameter.ALL_MODEL_MARK)
+                    if p_inst_mark and not p_inst_mark.IsReadOnly:
+                        p_inst_mark.Set(target_name)
+                    t_mark.Commit()
+                else:
+                    # BƯỚC 2: Đổi tên Assembly Type mới
+                    t2 = DB.Transaction(doc, "Rename Assembly Type")
+                    t2.Start()
+                    asm_type = doc.GetElement(assembly.GetTypeId())
+                    if asm_type:
+                        new_name = target_name
+                        counter = 1
+                        while True:
+                            try:
+                                asm_type.Name = new_name
                                 break
-                t2.Commit()
+                            except Exception:
+                                new_name = "{}_{}".format(target_name, counter)
+                                counter += 1
+                                if counter > 99:
+                                    break
+                    t2.Commit()
+                    if asm_type:
+                        existing_types_map[type_id.IntegerValue] = asm_type.Name
                 
                 created_assembly_ids.append(assembly.Id)
                 
