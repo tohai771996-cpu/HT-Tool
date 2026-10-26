@@ -288,6 +288,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.btnSetIssue.Click += self.on_batch_set_issue
         self.btnSelectInRevit.Click += self.on_select_in_revit
         self.btnOpenSheet.Click += self.on_open_sheet
+        self.lvAssemblies.MouseDoubleClick += self.on_listview_double_click
         self.btnClose.Click += self.on_close
 
     def update_kpi(self):
@@ -463,14 +464,31 @@ class AssemblyManagerWindow(forms.WPFWindow):
         uidoc.Selection.SetElementIds(ids)
         forms.alert(u"Đã chọn {} Assembly trên Revit Model.".format(len(checked)), title=u"Chọn thành công")
 
+    def on_listview_double_click(self, sender, args):
+        self.on_open_sheet(sender, args)
+
     def on_open_sheet(self, sender, args):
-        selected_item = self.lvAssemblies.SelectedItem
-        if not selected_item or not selected_item.sheet:
-            forms.alert(u"Vui lòng nhấp chọn 1 hàng có Sheet để mở bản vẽ.", title=u"Thông báo")
+        # 1. Ưu tiên hàng đang được click chọn (highlight) có Sheet
+        target_row = self.lvAssemblies.SelectedItem
+        if target_row and not target_row.sheet:
+            target_row = None
+
+        # 2. Nếu không có hàng highlight có Sheet -> Lấy hàng được tích checkbox có Sheet
+        if not target_row:
+            checked_with_sheet = [r for r in self.displayed_rows if r.IsChecked and r.sheet]
+            if checked_with_sheet:
+                target_row = checked_with_sheet[0]
+
+        if not target_row:
+            checked_any = [r for r in self.displayed_rows if r.IsChecked]
+            if checked_any:
+                forms.alert(u"Các Assembly được chọn hiện chưa có Sheet bản vẽ nào được tạo.", title=u"Thông báo")
+            else:
+                forms.alert(u"Vui lòng nhấp chọn hoặc tích chọn 1 hàng có Sheet để mở bản vẽ.", title=u"Thông báo")
             return
-            
+
         try:
-            uidoc.ActiveView = selected_item.sheet
+            uidoc.ActiveView = target_row.sheet
             self.Close()
         except Exception as ex:
             forms.alert(u"Không thể mở Sheet: " + str(ex), title=u"Lỗi")
