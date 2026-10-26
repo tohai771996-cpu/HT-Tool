@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 __title__ = "Create Assembly"
 __doc__ = """Tạo Assembly thông minh cho Precast Wall Panels.
-Hỗ trợ tạo đơn lẻ hoặc quét hàng loạt (Batch Mode), tự động phân tách từng tấm tường
-và tự động gom các chi tiết bản mã, phụ kiện, cốt thép lân cận."""
+Hỗ trợ tạo đơn lẻ hoặc quét hàng loạt (Batch Mode).
+- Chế độ Thủ công (Manual): Tự chọn các component đưa vào Assembly (giống tool cũ).
+- Chế độ Tự động (Auto): Tự động quét và gom bản mã, phụ kiện, cốt thép lân cận theo dung sai.
+- Giữ Shift + Click để Tạo nhanh thủ công 100% không mở hộp thoại."""
 
-from pyrevit import revit, DB, UI, forms, script
+from pyrevit import revit, DB, UI, forms, script, EXEC_PARAMS
 from System.Collections.Generic import List
 import os
 import sys
@@ -33,6 +35,7 @@ try:
             forms.WPFWindow.apply_contrast_foregrounds = _safe_contrast
 except Exception:
     pass
+
 doc = revit.doc
 uidoc = revit.uidoc
 
@@ -48,25 +51,48 @@ def get_extension_path():
         cur = parent
     return ""
 
-def sanitize_name(raw_name):
-    if not raw_name:
+def sanitize_name(name):
+    if not name:
         return "Assembly"
-    cleaned = re.sub(r'[\\:\{\}\[\]\|;<>?\´`~*]', '_', raw_name.strip())
-    return cleaned if cleaned else "Assembly"
+    return re.sub(r'[\\:\{\}\[\]\|;<>?\´`~]', '_', name.strip())
 
-# --- Data Model for Wall ListView ---
+def is_void_family(elem):
+    """Kiểm tra xem đối tượng có phải là Family VOID (khoét lỗ, cắt rãnh) hay không."""
+    try:
+        # 1. Kiểm tra Category
+        if elem.Category is None:
+            return False
+            
+        # 2. Kiểm tra tên Family và Type
+        type_elem = doc.GetElement(elem.GetTypeId())
+        if type_elem:
+            family_name = getattr(type_elem, "FamilyName", "") or ""
+            type_name = getattr(type_elem, "Name", "") or ""
+            if "void" in family_name.lower() or "void" in type_name.lower():
+                return True
+                
+        # 3. Kiểm tra tên Element
+        elem_name = elem.Name or ""
+        if "void" in elem_name.lower():
+            return True
+            
+        return False
+    except Exception:
+        return False
+
+# --- Model for ListView binding ---
 class WallItemModel(object):
     def __init__(self, wall, default_name):
         self.wall = wall
+        self.ElementId = wall.Id.IntegerValue
         self.IsChecked = True
         self.AssemblyName = default_name
-        self.ElementId = str(wall.Id.IntegerValue)
         
         # Mark
         p_mark = wall.get_Parameter(DB.BuiltInParameter.ALL_MODEL_MARK)
         self.Mark = p_mark.AsString().strip() if (p_mark and p_mark.AsString()) else "Chưa có Mark"
         
-        # Type Mark
+        # Type Mark & Wall Type Name
         self.TypeMark = ""
         wall_type = doc.GetElement(wall.GetTypeId())
         if wall_type:
@@ -87,13 +113,15 @@ class WallItemModel(object):
 
 # --- WPF Window ---
 class CreateAssemblyBatchWindow(forms.WPFWindow):
-    def __init__(self, xaml_str, wall_items, cfg):
+    def __init__(self, xaml_str, wall_items, other_elements, cfg):
         forms.WPFWindow.__init__(self, xaml_str, literal_string=True)
         self.wall_items = wall_items
+        self.other_elements = other_elements
         self.cfg = cfg
         self.result = False
+        self.pick_requested = False
         
-        self.lblCountBadge.Text = "{} Tường đã chọn".format(len(wall_items))
+        self.lblCountBadge.Text = u"{} Tường đã chọn".format(len(wall_items))
         self.lvWalls.ItemsSource = self.wall_items
         
         # Load user configuration
@@ -102,6 +130,20 @@ class CreateAssemblyBatchWindow(forms.WPFWindow):
         
         self.chkAutoEmbeds.IsChecked = getattr(cfg, "auto_embeds", True)
         self.chkAutoRebar.IsChecked = getattr(cfg, "auto_rebar", True)
+        
+        saved_mode = getattr(cfg, "embed_mode", "manual")
+        if saved_mode == "manual":
+            self.rbModeManual.IsChecked = True
+            self.rbModeAuto.IsChecked = False
+            self.pnlManualMode.Visibility = Visibility.Visible
+            self.pnlAutoMode.Visibility = Visibility.Collapsed
+        else:
+            self.rbModeManual.IsChecked = False
+            self.rbModeAuto.IsChecked = True
+            self.pnlManualMode.Visibility = Visibility.Collapsed
+            self.pnlAutoMode.Visibility = Visibility.Visible
+            
+        self.lblManualCount.Text = u"Đã chọn: {} phụ kiện kèm theo.".format(len(self.other_elements))
         
         saved_naming_rule = getattr(cfg, "naming_rule_idx", 0)
         if 0 <= saved_naming_rule < self.cboNamingRule.Items.Count:
@@ -119,10 +161,27 @@ class CreateAssemblyBatchWindow(forms.WPFWindow):
         self.txtCustomPrefix.TextChanged += self.on_prefix_changed
         self.txtStartNumber.TextChanged += self.on_prefix_changed
         
+        self.rbModeManual.Checked += self.on_mode_changed
+        self.rbModeAuto.Checked += self.on_mode_changed
+        self.btnPickMore.Click += self.on_pick_more
+        
         self.btnCreate.Click += self.on_create_click
         self.btnCancel.Click += self.on_cancel_click
         
         self.update_names()
+
+    def on_mode_changed(self, sender, args):
+        is_manual = bool(self.rbModeManual.IsChecked)
+        if is_manual:
+            self.pnlManualMode.Visibility = Visibility.Visible
+            self.pnlAutoMode.Visibility = Visibility.Collapsed
+        else:
+            self.pnlManualMode.Visibility = Visibility.Collapsed
+            self.pnlAutoMode.Visibility = Visibility.Visible
+
+    def on_pick_more(self, sender, args):
+        self.pick_requested = True
+        self.Close()
 
     def on_select_all(self, sender, args):
         for item in self.wall_items:
@@ -179,22 +238,22 @@ class CreateAssemblyBatchWindow(forms.WPFWindow):
     def on_create_click(self, sender, args):
         selected_count = sum(1 for w in self.wall_items if w.IsChecked)
         if selected_count == 0:
-            forms.alert("Vui lòng tích chọn ít nhất 1 tấm tường để tạo Assembly.", title="Thông báo")
+            forms.alert(u"Vui lòng tích chọn ít nhất 1 tấm tường để tạo Assembly.", title="Thông báo")
             return
             
         try:
             tol = float(self.txtTolerance.Text.strip())
-# allow negative tolerance (offset inward)
-
         except Exception:
             tol = 50.0
         self.tolerance_mm = tol
         
+        self.is_manual_mode = bool(self.rbModeManual.IsChecked)
         self.selected_rule = self.cboNamingRule.SelectedIndex
         self.auto_embeds = bool(self.chkAutoEmbeds.IsChecked)
         self.auto_rebar = bool(self.chkAutoRebar.IsChecked)
         
         # Save configs
+        self.cfg.embed_mode = "manual" if self.is_manual_mode else "auto"
         self.cfg.tolerance_mm = self.tolerance_mm
         self.cfg.auto_embeds = self.auto_embeds
         self.cfg.auto_rebar = self.auto_rebar
@@ -202,7 +261,8 @@ class CreateAssemblyBatchWindow(forms.WPFWindow):
         self.cfg.custom_prefix = self.txtCustomPrefix.Text
         try:
             self.cfg.start_number = int(self.txtStartNumber.Text)
-        except: pass
+        except Exception:
+            pass
         script.save_config()
         
         self.result = True
@@ -212,30 +272,6 @@ class CreateAssemblyBatchWindow(forms.WPFWindow):
         self.Close()
 
 # --- Auto-Detect Embeds and Rebar ---
-# --- Check if element is physically inside/touching host wall prism ---
-# --- Check if element is a VOID family (Recess, opening, void cuts) ---
-def is_void_family(elem):
-    try:
-        if isinstance(elem, DB.FamilyInstance):
-            sym = elem.Symbol
-            if sym:
-                fam = sym.Family
-                if fam and fam.Name and "void" in fam.Name.lower():
-                    return True
-                if sym.Name and "void" in sym.Name.lower():
-                    return True
-        if elem.Name and "void" in elem.Name.lower():
-            return True
-        p_fam = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_FAMILY_NAME)
-        if p_fam and p_fam.AsString() and "void" in p_fam.AsString().lower():
-            return True
-        p_type = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME)
-        if p_type and p_type.AsString() and "void" in p_type.AsString().lower():
-            return True
-    except Exception:
-        pass
-    return False
-
 def is_element_in_wall_zone(elem, host_wall, tol_ft):
     try:
         cand_box = elem.get_BoundingBox(None)
@@ -363,10 +399,110 @@ def find_neighboring_embeds(host_element, tolerance_mm, include_embeds, include_
         
     return embed_ids
 
+def quick_create_manual(selection):
+    """Chế độ tạo nhanh thủ công giống tool cũ: Tạo Assembly từ đúng các đối tượng được chọn."""
+    if not selection:
+        try:
+            sel_refs = uidoc.Selection.PickObjects(
+                UI.Selection.ObjectType.Element,
+                "Quét chọn Tấm tường và các Component cần tạo Assembly..."
+            )
+            selection = [doc.GetElement(r.ElementId) for r in sel_refs]
+        except Exception:
+            return
+
+    valid_elements = []
+    valid_ids = List[DB.ElementId]()
+    for el in selection:
+        if el.AssemblyInstanceId != DB.ElementId.InvalidElementId:
+            continue
+        if el.Category is None or el.Category.CategoryType != DB.CategoryType.Model:
+            continue
+        if is_void_family(el):
+            continue
+        valid_elements.append(el)
+        valid_ids.Add(el.Id)
+
+    if valid_ids.Count == 0:
+        forms.alert(u"Không có đối tượng nào hợp lệ để tạo Assembly.", title="Lỗi")
+        return
+
+    priority_category_ids = [
+        DB.ElementId(DB.BuiltInCategory.OST_Walls).IntegerValue,
+        DB.ElementId(DB.BuiltInCategory.OST_StructuralColumns).IntegerValue,
+        DB.ElementId(DB.BuiltInCategory.OST_Columns).IntegerValue
+    ]
+    main_elem = None
+    naming_cat_id = DB.ElementId.InvalidElementId
+
+    for el in valid_elements:
+        if el.Category and el.Category.Id.IntegerValue in priority_category_ids:
+            if DB.AssemblyInstance.IsValidNamingCategory(doc, el.Category.Id, valid_ids):
+                naming_cat_id = el.Category.Id
+                main_elem = el
+                break
+
+    if main_elem is None:
+        for el in valid_elements:
+            if DB.AssemblyInstance.IsValidNamingCategory(doc, el.Category.Id, valid_ids):
+                naming_cat_id = el.Category.Id
+                main_elem = el
+                break
+
+    if naming_cat_id == DB.ElementId.InvalidElementId:
+        forms.alert(u"Các đối tượng được chọn không thể tạo thành Assembly. (Thiếu danh mục định danh).", title="Lỗi")
+        return
+
+    mark_val = ""
+    if main_elem:
+        p_mark = main_elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_MARK)
+        if p_mark and p_mark.AsString():
+            mark_val = sanitize_name(p_mark.AsString().strip())
+    if not mark_val:
+        mark_val = "Assembly_{}".format(main_elem.Id.IntegerValue if main_elem else "1")
+
+    tg = DB.TransactionGroup(doc, "Quick Create Assembly")
+    tg.Start()
+    try:
+        t1 = DB.Transaction(doc, "Create Instance")
+        t1.Start()
+        assembly = DB.AssemblyInstance.Create(doc, valid_ids, naming_cat_id)
+        t1.Commit()
+
+        t2 = DB.Transaction(doc, "Rename Type")
+        t2.Start()
+        asm_type = doc.GetElement(assembly.GetTypeId())
+        if asm_type:
+            new_name = mark_val
+            counter = 1
+            while True:
+                try:
+                    asm_type.Name = new_name
+                    break
+                except Exception:
+                    new_name = "{}_{}".format(mark_val, counter)
+                    counter += 1
+                    if counter > 99:
+                        break
+        t2.Commit()
+
+        uidoc.Selection.SetElementIds(List[DB.ElementId]([assembly.Id]))
+        tg.Assimilate()
+        forms.alert(u"Tạo thành công Assembly: {}\n(Gồm {} cấu kiện)".format(
+            asm_type.Name if asm_type else mark_val, valid_ids.Count), title="Thành công")
+    except Exception as ex:
+        tg.RollBack()
+        forms.alert(u"Lỗi khi tạo Assembly:\n{}".format(str(ex)), title="Lỗi")
+
 # --- Main Flow ---
 def main():
     selection = revit.get_selection()
     
+    # Kiểm tra Shift-Click để chạy chế độ tạo nhanh thủ công 100% giống tool cũ
+    if getattr(EXEC_PARAMS, "config_mode", False):
+        quick_create_manual(selection)
+        return
+
     # Nếu chưa chọn đối tượng nào, cho phép người dùng quét chọn trên màn hình
     if not selection:
         try:
@@ -412,7 +548,7 @@ def main():
     ext_path = get_extension_path()
     ui_path = os.path.join(os.path.dirname(__file__), "ui.xaml")
     
-    # Trường hợp 1: Có tấm tường (Wall) -> Dùng Batch Mode chuyên nghiệp
+    # Trường hợp 1: Có tấm tường (Wall) -> Hộp thoại tạo Assembly thông minh
     if wall_elements:
         wall_items = []
         for w in wall_elements:
@@ -426,11 +562,35 @@ def main():
         if xaml_str.startswith(u'\ufeff'):
             xaml_str = xaml_str[1:]
         
-        window = CreateAssemblyBatchWindow(xaml_str, wall_items, cfg)
-        window.ShowDialog()
-        
-        if not window.result:
-            return
+        while True:
+            window = CreateAssemblyBatchWindow(xaml_str, wall_items, other_elements, cfg)
+            window.ShowDialog()
+            
+            if window.pick_requested:
+                try:
+                    sel_refs = uidoc.Selection.PickObjects(
+                        UI.Selection.ObjectType.Element,
+                        "Chọn thêm các component, bản mã, phụ kiện... (Bấm Finish hoặc ESC khi xong)"
+                    )
+                    picked_ids = set(el.Id.IntegerValue for el in other_elements)
+                    wall_ids = set(w.Id.IntegerValue for w in wall_elements)
+                    added = 0
+                    for r in sel_refs:
+                        el = doc.GetElement(r.ElementId)
+                        if el and el.Id.IntegerValue not in picked_ids and el.Id.IntegerValue not in wall_ids:
+                            if not is_void_family(el) and el.AssemblyInstanceId == DB.ElementId.InvalidElementId:
+                                other_elements.append(el)
+                                picked_ids.add(el.Id.IntegerValue)
+                                added += 1
+                    if added > 0:
+                        forms.alert(u"Đã thêm {} component mới vào danh sách!".format(added), title="Thông báo")
+                except Exception:
+                    pass
+                continue
+                
+            if not window.result:
+                return
+            break
             
         # Thu thập cấu kiện được chọn để tạo Assembly
         active_items = [it for it in window.wall_items if it.IsChecked]
@@ -452,26 +612,48 @@ def main():
                 target_name = item.AssemblyName
                 tol_ft = window.tolerance_mm / 304.8
                 
-                # Gom phụ kiện lân cận
-                embed_ids = find_neighboring_embeds(
-                    host_wall, 
-                    window.tolerance_mm, 
-                    window.auto_embeds, 
-                    window.auto_rebar, 
-                    claimed_ids
-                )
+                embed_ids = []
+                
+                if window.is_manual_mode:
+                    # Chế độ thủ công: Chỉ gom đúng các component người dùng đã chọn tay
+                    if len(active_items) == 1:
+                        # 1 tường: Gán 100% other_elements cho tường này
+                        for o_el in other_elements:
+                            if o_el.Id.IntegerValue not in claimed_ids:
+                                if is_void_family(o_el):
+                                    continue
+                                embed_ids.append(o_el.Id)
+                                claimed_ids.add(o_el.Id.IntegerValue)
+                    else:
+                        # Nhiều tường: Gán component cho tường gần nhất
+                        for o_el in other_elements:
+                            if o_el.Id.IntegerValue not in claimed_ids:
+                                if is_void_family(o_el):
+                                    continue
+                                if is_element_in_wall_zone(o_el, host_wall, max(tol_ft, 0.5)):
+                                    embed_ids.append(o_el.Id)
+                                    claimed_ids.add(o_el.Id.IntegerValue)
+                else:
+                    # Chế độ tự động: Quét lân cận theo dung sai
+                    auto_ids = find_neighboring_embeds(
+                        host_wall, 
+                        window.tolerance_mm, 
+                        window.auto_embeds, 
+                        window.auto_rebar, 
+                        claimed_ids
+                    )
+                    embed_ids.extend(auto_ids)
+                    
+                    for o_el in other_elements:
+                        if o_el.Id.IntegerValue not in claimed_ids:
+                            if is_void_family(o_el):
+                                continue
+                            if is_element_in_wall_zone(o_el, host_wall, tol_ft):
+                                embed_ids.append(o_el.Id)
+                                claimed_ids.add(o_el.Id.IntegerValue)
+                                
                 total_embeds_count += len(embed_ids)
                 
-                # Thêm cả các cấu kiện phụ được chọn tay ban đầu nếu chưa ai nhận
-                for o_el in other_elements:
-                    if o_el.Id.IntegerValue not in claimed_ids:
-                        if is_void_family(o_el):
-                            continue
-                        if is_element_in_wall_zone(o_el, host_wall, tol_ft):
-                            embed_ids.append(o_el.Id)
-                            claimed_ids.add(o_el.Id.IntegerValue)
-                            total_embeds_count += 1
-                        
                 members = List[DB.ElementId]()
                 members.Add(host_wall.Id)
                 claimed_ids.add(host_wall.Id.IntegerValue)
@@ -515,13 +697,14 @@ def main():
             if created_assembly_ids:
                 uidoc.Selection.SetElementIds(List[DB.ElementId](created_assembly_ids))
                 
-            msg = u"Đã tạo thành công {} Assembly!\n".format(len(created_assembly_ids))
+            mode_desc = u"thủ công (tự chọn component)" if window.is_manual_mode else u"tự động quét lân cận"
+            msg = u"Đã tạo thành công {} Assembly ({})!\n".format(len(created_assembly_ids), mode_desc)
             if total_embeds_count > 0:
-                msg += u"Tự động gom {} chi tiết bản mã / cốt thép lân cận.\n".format(total_embeds_count)
+                msg += u"Tổng cộng {} chi tiết bản mã / phụ kiện kèm theo.\n".format(total_embeds_count)
             if skipped_names:
-                msg += u"Bỏ qua {} cấu kiện không hợp lệ.".format(len(skipped_names))
+                msg += u"Bỏ qua {} tường không hợp lệ:\n{}".format(len(skipped_names), ", ".join(skipped_names))
                 
-            UI.TaskDialog.Show("Thành công", msg)
+            forms.alert(msg, title="Thành công")
             
         except Exception as ex:
             tg.RollBack()
@@ -531,39 +714,7 @@ def main():
 
     else:
         # Trường hợp 2: Không có Wall nào, chỉ có các cấu kiện khác (Fallback tạo đơn lẻ như cũ)
-        valid_element_ids = List[DB.ElementId]()
-        for el in other_elements:
-            valid_element_ids.Add(el.Id)
-            
-        category_id = other_elements[0].Category.Id
-        main_element = other_elements[0]
-        
-        mark_value = "Assembly"
-        p_mark = main_element.get_Parameter(DB.BuiltInParameter.ALL_MODEL_MARK)
-        if p_mark and p_mark.AsString():
-            mark_value = sanitize_name(p_mark.AsString())
-            
-        tg = DB.TransactionGroup(doc, "Create Assembly")
-        tg.Start()
-        try:
-            t1 = DB.Transaction(doc, "Create Instance")
-            t1.Start()
-            assembly = DB.AssemblyInstance.Create(doc, valid_element_ids, category_id)
-            t1.Commit()
-            
-            t2 = DB.Transaction(doc, "Rename Type")
-            t2.Start()
-            asm_type = doc.GetElement(assembly.GetTypeId())
-            if asm_type:
-                asm_type.Name = mark_value
-            t2.Commit()
-            
-            tg.Assimilate()
-            uidoc.Selection.SetElementIds(List[DB.ElementId]([assembly.Id]))
-            UI.TaskDialog.Show("Thành công", u"Đã tạo thành công Assembly: {}".format(mark_value))
-        except Exception as ex:
-            tg.RollBack()
-            forms.alert(str(ex), title="Lỗi")
+        quick_create_manual(selection)
 
 if __name__ == "__main__":
     main()
