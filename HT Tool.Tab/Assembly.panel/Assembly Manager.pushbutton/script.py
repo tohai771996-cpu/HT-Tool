@@ -97,9 +97,9 @@ class AssemblyManagerEventHandler(IExternalEventHandler):
 
 # --- Data Model for Assembly Item (Hoàn toàn tự chứa, sử dụng self/cls không phụ thuộc globals) ---
 class AssemblyRowModel(object):
-    PARAM_NAMES_IFA = ["FOR APPROVAL", "FOR_APPROVAL", "APPROVAL", "IFA", "ISSUE FOR APPROVAL"]
-    PARAM_NAMES_IFC = ["FOR CONSTRUCTION", "FOR_CONSTRUCTION", "CONSTRUCTION", "IFC", "ISSUE FOR CONSTRUCTION"]
-    PARAM_NAMES_PREP = ["FOR PREPARATION", "FOR_PREPARATION", "PREPARATION", "PREOARATION", "ISSUE FOR PREPARATION"]
+    PARAM_NAMES_IFC = ["FOR CONSTRUCTION", "FOR_CONSTRUCTION", "ISSUE FOR CONSTRUCTION", "IFC"]
+    PARAM_NAMES_IFA = ["FOR APPROVAL", "FOR_APPROVAL", "ISSUE FOR APPROVAL", "IFA"]
+    PARAM_NAMES_PREP = ["FOR PREPARATION", "FOR_PREPARATION", "ISSUE FOR PREPARATION", "PREPARATION", "FOR PREOARATION"]
 
     @classmethod
     def get_type_name(cls, elem):
@@ -156,11 +156,12 @@ class AssemblyRowModel(object):
 
     @classmethod
     def check_titleblock_flag(cls, tb, candidate_names):
-        """Kiểm tra cờ Yes/No trên TitleBlock theo danh sách tên ứng viên."""
+        """Kiểm tra cờ Yes/No (1 = True, 0 = False) trên TitleBlock instance của Sheet."""
         import Autodesk.Revit.DB as DB
         if not tb:
             return False
             
+        # 1. Tra cứu trực tiếp theo danh sách tên tham số chính xác
         for c_name in candidate_names:
             try:
                 params = tb.GetParameters(c_name)
@@ -171,6 +172,7 @@ class AssemblyRowModel(object):
             except Exception:
                 pass
 
+        # 2. Quét qua toàn bộ Parameters trên TitleBlock instance (case-insensitive & strip)
         try:
             norm_candidates = set(c.strip().lower() for c in candidate_names)
             for p in tb.Parameters:
@@ -184,68 +186,51 @@ class AssemblyRowModel(object):
         except Exception:
             pass
 
-        try:
-            tb_type = tb.Document.GetElement(tb.GetTypeId())
-            if tb_type and tb_type.Id != tb.Id:
-                for c_name in candidate_names:
-                    p = tb_type.LookupParameter(c_name)
-                    if p and p.StorageType == DB.StorageType.Integer and p.AsInteger() == 1:
-                        return True
-        except Exception:
-            pass
-
         return False
 
     @classmethod
     def set_titleblock_flag(cls, tb, candidate_names, target_val):
-        """Gán giá trị Yes/No (0 hoặc 1) cho tham số trên TitleBlock (hỗ trợ cả Instance và Type parameter)."""
+        """Gán giá trị Yes/No (0 hoặc 1) cho tham số trên TitleBlock instance của Sheet."""
         import Autodesk.Revit.DB as DB
         if not tb:
             return False
         int_val = 1 if target_val else 0
+        norm_candidates = set(c.strip().lower() for c in candidate_names)
+        found = False
         
-        # 1. Thử gán trên Instance Parameter
+        # 1. Thử GetParameters cho từng tên
         for c_name in candidate_names:
             try:
                 params = tb.GetParameters(c_name)
                 for p in params:
                     if p and not p.IsReadOnly and p.StorageType == DB.StorageType.Integer:
                         p.Set(int_val)
-                        return True
+                        found = True
             except Exception:
                 pass
 
+        if found:
+            return True
+
+        # 2. Quét toàn bộ parameters trên TitleBlock instance
         try:
-            norm_candidates = set(c.strip().lower() for c in candidate_names)
             for p in tb.Parameters:
                 try:
                     p_name = p.Definition.Name.strip().lower()
                     if p_name in norm_candidates:
                         if not p.IsReadOnly and p.StorageType == DB.StorageType.Integer:
                             p.Set(int_val)
-                            return True
+                            found = True
                 except Exception:
                     pass
         except Exception:
             pass
 
-        # 2. Dự phòng: Thử gán trên Type Parameter nếu TitleBlock sử dụng Type Param
-        try:
-            tb_type = tb.Document.GetElement(tb.GetTypeId())
-            if tb_type and tb_type.Id != tb.Id:
-                for c_name in candidate_names:
-                    p = tb_type.LookupParameter(c_name)
-                    if p and not p.IsReadOnly and p.StorageType == DB.StorageType.Integer:
-                        p.Set(int_val)
-                        return True
-        except Exception:
-            pass
-
-        return False
+        return found
 
     @classmethod
     def get_sheet_issue_status(cls, titleblocks):
-        """Xác định giai đoạn phát hành mới nhất (Ưu tiên IFC > IFA > PREPARATION) từ Title Block trên Sheet."""
+        """Xác định nội dung Title Block trên Sheet đang tick: IFC, IFA, PREPARATION."""
         if not titleblocks:
             return u"—"
             
@@ -255,7 +240,6 @@ class AssemblyRowModel(object):
         for tb in titleblocks:
             if cls.check_titleblock_flag(tb, cls.PARAM_NAMES_IFC):
                 has_ifc = True
-                break
             if cls.check_titleblock_flag(tb, cls.PARAM_NAMES_IFA):
                 has_ifa = True
             if cls.check_titleblock_flag(tb, cls.PARAM_NAMES_PREP):
