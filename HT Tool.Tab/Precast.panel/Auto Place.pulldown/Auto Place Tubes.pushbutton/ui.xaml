@@ -1,0 +1,134 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Auto Place Tubes &amp; Lifters"
+        Height="650" Width="550"
+        MinHeight="600"
+        MinWidth="500"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="%EXTENSION_PATH%\ResourcesXAML\MaterialTheme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Text="Auto Place Grout, Void &amp; Lifters" Foreground="{StaticResource PrimaryBrush}" FontSize="15" FontWeight="Bold" Margin="0,0,0,16"/>
+
+        <Grid Grid.Row="1" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="130"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="70"/>
+                <ColumnDefinition Width="60"/>
+            </Grid.ColumnDefinitions>
+            <CheckBox x:Name="ChkGrout" Grid.Column="0" Content="Grout Tube" IsChecked="True" VerticalAlignment="Center"/>
+            <ComboBox x:Name="CmbGrout" Grid.Column="1" Height="26" DisplayMemberPath="Name" Margin="0,0,8,0"/>
+            <TextBlock Grid.Column="2" Text="Offset Z:" VerticalAlignment="Center" Foreground="#FF666666"/>
+            <TextBox x:Name="TxtOffsetGrout" Grid.Column="3" Text="30" Height="26" Padding="4" VerticalAlignment="Center"/>
+        </Grid>
+
+        <Grid Grid.Row="2" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="130"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="70"/>
+                <ColumnDefinition Width="60"/>
+            </Grid.ColumnDefinitions>
+            <CheckBox x:Name="ChkVoid" Grid.Column="0" Content="Void Tube" IsChecked="True" VerticalAlignment="Center"/>
+            <ComboBox x:Name="CmbVoid" Grid.Column="1" Height="26" DisplayMemberPath="Name" Margin="0,0,8,0"/>
+            <TextBlock Grid.Column="2" Text="Offset Z:" VerticalAlignment="Center" Foreground="#FF666666"/>
+            <TextBox x:Name="TxtOffsetVoid" Grid.Column="3" Text="-30" Height="26" Padding="4" VerticalAlignment="Center"/>
+        </Grid>
+
+        <Grid Grid.Row="3" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="130"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="70"/>
+                <ColumnDefinition Width="60"/>
+            </Grid.ColumnDefinitions>
+            <CheckBox x:Name="ChkTopLifter" Grid.Column="0" Content="Top Lifter" IsChecked="True" VerticalAlignment="Center"/>
+            <ComboBox x:Name="CmbTopLifter" Grid.Column="1" Height="26" DisplayMemberPath="Name" Margin="0,0,8,0"/>
+            <TextBlock Grid.Column="2" Text="Offset Z:" VerticalAlignment="Center" Foreground="#FF666666"/>
+            <TextBox x:Name="TxtOffsetTopLifter" Grid.Column="3" Text="-30" Height="26" Padding="4" VerticalAlignment="Center"/>
+        </Grid>
+
+        <Grid Grid.Row="4" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="130"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="70"/>
+                <ColumnDefinition Width="60"/>
+            </Grid.ColumnDefinitions>
+            <CheckBox x:Name="ChkEdgeLifter" Grid.Column="0" Content="Edge Lifter" IsChecked="True" VerticalAlignment="Center"/>
+            <ComboBox x:Name="CmbEdgeLifter" Grid.Column="1" Height="26" DisplayMemberPath="Name" Margin="0,0,8,0"/>
+            <TextBlock Grid.Column="2" Text="Offset Z/X:" VerticalAlignment="Center" Foreground="#FF666666"/>
+            <TextBox x:Name="TxtOffsetEdgeLifter" Grid.Column="3" Text="0" Height="26" Padding="4" VerticalAlignment="Center"/>
+        </Grid>
+
+        <Grid Grid.Row="5" Margin="0,8,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="130"/>
+                <ColumnDefinition Width="100"/>
+                <ColumnDefinition Width="60"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="Quantity (Tubes):" VerticalAlignment="Center" Foreground="#FF666666"/>
+            <TextBox x:Name="TxtQuantity" Grid.Column="1" Text="5" Height="26" Padding="4" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            
+            <TextBlock Grid.Column="2" Text="Spacing:" VerticalAlignment="Center" Foreground="#FF666666"/>
+            <TextBox x:Name="TxtSpacing" Grid.Column="3" Text="600" Height="26" Padding="4" VerticalAlignment="Center"/>
+        </Grid>
+
+        <Grid Grid.Row="6" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="130"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="Edge Position:" VerticalAlignment="Center" Foreground="#FF666666"/>
+            <ComboBox x:Name="CmbEdgePosition" Grid.Column="1" Height="26" SelectedIndex="1">
+                <ComboBoxItem Content="Left Edge"/>
+                <ComboBoxItem Content="Right Edge"/>
+                <ComboBoxItem Content="Both Edges"/>
+            </ComboBox>
+        </Grid>
+
+        <Grid Grid.Row="7" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="130"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="Host on:" VerticalAlignment="Center" Foreground="#FF666666"/>
+            <ComboBox x:Name="CmbHostFace" Grid.Column="1" Height="26" SelectedIndex="0">
+                <ComboBoxItem Content="Front/Interior Face"/>
+                <ComboBoxItem Content="Edge/Top/Bottom Face"/>
+            </ComboBox>
+        </Grid>
+
+        <Grid Grid.Row="8" Margin="0,16,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="StatusText" Grid.Column="0" Text="Ready" Foreground="#FF666666" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/>
+            <Button Grid.Column="1" Content="Run" Width="100" Height="30" Margin="0,0,8,0" x:Name="btn_run" Click="btn_run_click" Style="{StaticResource PrimaryButtonStyle}"/>
+            <Button Grid.Column="2" Content="Close" Width="80" Height="30" x:Name="btn_close" Click="btn_close_click" Style="{StaticResource SecondaryButtonStyle}"/>
+        </Grid>
+    </Grid>
+</Window>

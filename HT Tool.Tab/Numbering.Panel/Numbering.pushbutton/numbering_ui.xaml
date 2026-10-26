@@ -1,0 +1,79 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Numbering Tool" Height="580" Width="430"
+        WindowStartupLocation="CenterScreen"
+        Topmost="True">
+    <Grid Margin="15">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        
+        <TextBlock Text="CẤU HÌNH ĐÁNH SỐ (NUMBERING)" FontWeight="Bold" FontSize="16" HorizontalAlignment="Center" Margin="0,0,0,15" Foreground="#1976D2"/>
+        
+        <GroupBox Grid.Row="1" Header="Chọn Parameter &amp; Kiểu đánh số" Margin="0,0,0,10" Padding="10">
+            <StackPanel>
+                <ComboBox x:Name="CmbParameters" Height="25" Margin="0,0,0,10"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                    <RadioButton x:Name="RadNum" Content="Số nguyên (1, 2...)" IsChecked="True" Margin="0,0,20,0"/>
+                    <RadioButton x:Name="RadAlpha" Content="Chữ cái (A, B...)"/>
+                </StackPanel>
+            </StackPanel>
+        </GroupBox>
+
+        <GroupBox Grid.Row="2" Header="Thao tác" Margin="0,0,0,10" Padding="10">
+            <StackPanel>
+                <RadioButton x:Name="RadShiftRange" Content="1. Dịch lùi / Đổi số bắt đầu (Vd: CC12 -> CC07)" IsChecked="True" Margin="0,4" FontWeight="SemiBold"/>
+                <RadioButton x:Name="RadInsert" Content="2. Chèn cấu kiện MỚI &amp; Tịnh tiến cột cũ (+N)" Margin="0,4" FontWeight="SemiBold"/>
+                <RadioButton x:Name="RadRenumber" Content="3. Đánh lại số thứ tự liên tục" Margin="0,4" FontWeight="SemiBold"/>
+            </StackPanel>
+        </GroupBox>
+
+        <GroupBox Grid.Row="3" Header="Định dạng số &amp; Hướng đánh số" Margin="0,0,0,10" Padding="10">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="140"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                
+                <TextBlock Text="Tiền tố (Prefix):" VerticalAlignment="Center" Margin="0,5"/>
+                <TextBox x:Name="TxtPrefix" Grid.Column="1" Text="CC" Height="22" Margin="0,5"/>
+
+                <TextBlock Text="Hậu tố (Suffix):" Grid.Row="1" VerticalAlignment="Center" Margin="0,5"/>
+                <TextBox x:Name="TxtSuffix" Grid.Row="1" Grid.Column="1" Height="22" Margin="0,5"/>
+
+                <TextBlock x:Name="LblOldStart" Grid.Row="2" Text="Số CŨ bắt đầu:" VerticalAlignment="Center" Margin="0,5" FontWeight="Bold" Foreground="#D32F2F"/>
+                <TextBox x:Name="TxtOldStart" Grid.Row="2" Grid.Column="1" Text="12" Height="22" Margin="0,5"/>
+
+                <TextBlock x:Name="LblNewStart" Grid.Row="3" Text="Số thay thế:" VerticalAlignment="Center" Margin="0,5" FontWeight="Bold" Foreground="#388E3C"/>
+                <TextBox x:Name="TxtNewStart" Grid.Row="3" Grid.Column="1" Text="007" Height="22" Margin="0,5"/>
+
+                <TextBlock x:Name="LblStep" Grid.Row="4" Text="Bước nhảy:" VerticalAlignment="Center" Margin="0,5" Visibility="Collapsed"/>
+                <TextBox x:Name="TxtStep" Grid.Row="4" Grid.Column="1" Text="1" Height="22" Margin="0,5" Visibility="Collapsed"/>
+
+                <CheckBox x:Name="ChkReverse" Grid.Row="5" Grid.ColumnSpan="2" Content="🔄 Đánh số lùi (Giảm dần: Vd: 10, 9, 8...)" Margin="0,8,0,0" FontWeight="Bold" Foreground="#D84315"/>
+            </Grid>
+        </GroupBox>
+
+        <Grid Grid.Row="5" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name="BtnStart" Content="Thực Thi" Height="35" Margin="0,0,5,0" Background="#FF1976D2" Foreground="White" FontWeight="Bold" FontSize="14"/>
+            <Button x:Name="BtnClose" Grid.Column="1" Content="Hủy" Height="35" Margin="5,0,0,0" Background="#FFF44336" Foreground="White" FontWeight="Bold" FontSize="14"/>
+        </Grid>
+    </Grid>
+</Window>

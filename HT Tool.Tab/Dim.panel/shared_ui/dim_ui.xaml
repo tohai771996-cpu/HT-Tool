@@ -1,0 +1,71 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Thiết lập Auto Dimension" SizeToContent="WidthAndHeight" MinWidth="520"
+        WindowStartupLocation="CenterScreen"
+        Topmost="True">
+    <Grid Margin="15">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        
+        <TextBlock Text="CẤU HÌNH AUTO DIMENSION" FontWeight="Bold" FontSize="16" HorizontalAlignment="Center" Margin="0,0,0,15" Foreground="#1976D2"/>
+        
+        <GroupBox Grid.Row="1" Header="Thông số kỹ thuật" Margin="0,0,0,5" Padding="10">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="170"/>
+                    <ColumnDefinition Width="220"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Text="Loại đường Dim (Type):" VerticalAlignment="Center" Margin="0,5"/>
+                <ComboBox x:Name="CmbDimTypes" Grid.Column="1" Height="25" Margin="0,5" DisplayMemberPath="Name"/>
+
+                <TextBlock Grid.Row="1" Text="Khoảng cách Offset (mm):" VerticalAlignment="Center" Margin="0,5"/>
+                <TextBox x:Name="TxtOffset" Grid.Row="1" Grid.Column="1" Text="1000" Height="22" Margin="0,5"/>
+                
+                <TextBlock Grid.Row="2" Text="Vị trí đặt Dim:" VerticalAlignment="Center" Margin="0,5"/>
+                
+                <Grid Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" HorizontalAlignment="Left" Margin="0,15,0,5">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    
+                    <!-- Hình ảnh ở giữa (Row 1, Column 1) -->
+                    <Image x:Name="ImgLayout" Grid.Row="1" Grid.Column="1" Width="100" Height="100" Stretch="Uniform" Margin="10"/>
+
+                    <!-- 4 Checkboxes xung quanh -->
+                    <CheckBox x:Name="ChkTop" Grid.Row="0" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" IsChecked="True" ToolTip="Phía Trên / Phía 1"/>
+                    <CheckBox x:Name="ChkBottom" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="Phía Dưới / Phía 2"/>
+                    <CheckBox x:Name="ChkLeft" Grid.Row="1" Grid.Column="0" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="Bên Trái"/>
+                    <CheckBox x:Name="ChkRight" Grid.Row="1" Grid.Column="2" HorizontalAlignment="Center" VerticalAlignment="Center" IsChecked="True" ToolTip="Bên Phải"/>
+                </Grid>
+            </Grid>
+        </GroupBox>
+
+        <Grid Grid.Row="4" Margin="0,10,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name="BtnStart" Content="Thực Thi" Height="35" Margin="0,0,5,0" Background="#FF1976D2" Foreground="White" FontWeight="Bold" FontSize="14"/>
+            <Button x:Name="BtnClose" Grid.Column="1" Content="Hủy" Height="35" Margin="5,0,0,0" Background="#FFF44336" Foreground="White" FontWeight="Bold" FontSize="14"/>
+        </Grid>
+    </Grid>
+</Window>

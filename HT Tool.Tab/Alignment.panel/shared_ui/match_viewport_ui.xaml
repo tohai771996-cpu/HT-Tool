@@ -1,0 +1,85 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Đồng bộ Viewport, Schedule &amp; Text All" 
+        Height="500" Width="720" 
+        WindowStartupLocation="CenterScreen" 
+        Topmost="True">
+    
+    <Grid Margin="15">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        
+        <TextBlock Text="ĐỒNG BỘ ĐỐI TƯỢNG TRÊN SHEET (MATCH VIEWPORT ALL)" 
+                   FontWeight="Bold" FontSize="16" Foreground="#005B9F" 
+                   HorizontalAlignment="Center" Margin="0,0,0,15"/>
+                   
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="340"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            
+            <!-- OPTIONS PANEL -->
+            <Border BorderBrush="#DDDDDD" BorderThickness="1" CornerRadius="4" Padding="10" Margin="0,0,10,0">
+                <StackPanel>
+                    <TextBlock Text="CÁC TÙY CHỌN ĐỒNG BỘ" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                    
+                    <!-- CHỈ 2 DÒNG TRÊN CÙNG ĐƯỢC TÍCH MẶC ĐỊNH -->
+                    <CheckBox x:Name="ChkPos" Content="⭐ [MẶC ĐỊNH] Đồng bộ Vị trí (Vị trí View &amp; Tên Viewport)" IsChecked="True" FontWeight="Bold" Foreground="#005B9F" Margin="0,6"/>
+                    <CheckBox x:Name="ChkType" Content="⭐ [MẶC ĐỊNH] Đồng bộ Loại đối tượng (Type)" IsChecked="True" FontWeight="Bold" Foreground="#005B9F" Margin="0,6"/>
+                    
+                    <!-- TẤT CẢ CÁC DÒNG CÒN LẠI BỎ TÍCH MẶC ĐỊNH -->
+                    <CheckBox x:Name="ChkTitle" Content="✏️ Đồng bộ Tiêu đề Viewport (Title Line)" IsChecked="False" Margin="0,6"/>
+                    <CheckBox x:Name="ChkViewProp" Content="📐 Đồng bộ Thuộc tính View (Scale, Crop...)" IsChecked="False" Margin="0,6"/>
+                    <CheckBox x:Name="ChkUnpin" Content="🔓 Tự động Unpin/Pin khi di chuyển" IsChecked="False" Margin="0,6"/>
+                    <CheckBox x:Name="ChkAutoPlace" Content="➕ Tạo mới nếu Sheet đích chưa có" IsChecked="False" Margin="0,6"/>
+                    
+                    <Border BorderBrush="#FFEB3B" BorderThickness="1" Background="#FFF9C4" CornerRadius="4" Padding="10" Margin="0,15,0,0">
+                        <TextBlock TextWrapping="Wrap" FontSize="11">
+                            Tùy chọn Vị trí sẽ tự động đồng bộ cả tọa độ tâm Viewport lẫn vị trí Tiêu đề tên View (View Title Label Offset).
+                        </TextBlock>
+                    </Border>
+                </StackPanel>
+            </Border>
+            
+            <!-- SHEETS PANEL -->
+            <Border Grid.Column="1" BorderBrush="#DDDDDD" BorderThickness="1" CornerRadius="4" Padding="10">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    
+                    <TextBlock Text="CHỌN SHEET MỤC TIÊU" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                    
+                    <Grid Grid.Row="1" Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="TxtSearch" Padding="4" ToolTip="Nhập tên hoặc số hiệu Sheet để tìm kiếm..."/>
+                        <Button x:Name="BtnCheckAll" Grid.Column="1" Content=" Chọn tất cả " Margin="5,0,0,0" Padding="5,2"/>
+                        <Button x:Name="BtnUncheckAll" Grid.Column="2" Content=" Bỏ chọn tất cả " Margin="5,0,0,0" Padding="5,2"/>
+                    </Grid>
+                    
+                    <ListBox x:Name="LstSheets" Grid.Row="2" BorderThickness="1" BorderBrush="#CCCCCC">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <CheckBox Content="{Binding DisplayName}" IsChecked="{Binding IsSelected}" Margin="2"/>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </Border>
+        </Grid>
+        
+        <Grid Grid.Row="2" Margin="0,15,0,0">
+            <Button x:Name="BtnExecute" Content="ĐỒNG BỘ NGAY" FontWeight="Bold" Background="#4CAF50" Foreground="White" Height="40" Width="200" HorizontalAlignment="Center"/>
+        </Grid>
+    </Grid>
+</Window>

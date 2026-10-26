@@ -1,0 +1,15 @@
+layout:
+  - Dim Diagonal
+  - Check Dim
+  - CG Panel
+  - ---
+  - Copy Paste 2D
+  - Place Detail Group
+  - Auto Place Tubes
+  - Create Section
+  - ---
+  - Duplicate View To Sheet
+  - Match Viewport All
+  - Shrink Precast
+
+author: "Hai To"

@@ -1,0 +1,6 @@
+title: "Auto Dim (Classic)"
+author: "Hai To"
+tooltip: |
+  Auto Dimension Precast Assembly Elements (Classic Backup):
+  - Legacy version preserved safely as backup.
+  - Scans active Assembly View for precast Wall and embed FamilyInstances.

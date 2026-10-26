@@ -1,0 +1,7 @@
+﻿title: "Auto Dim Column"
+author: "Hai To"
+tooltip: |
+  Auto Dimension Precast Assembly Elements:
+  - Scans active Assembly View for Precast Column and embed FamilyInstances.
+  - Automatically identifies Void Tubes, Grout Tubes, Bracing Ferrules, Lifters, and Overall Dimensions.
+  - Generates clean, properly layered dimension chains matching Hunter Precast standards.

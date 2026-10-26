@@ -1,0 +1,10 @@
+{
+    "do_segment": true, 
+    "grid_dir_choice": "both", 
+    "check_level": false, 
+    "scope_active": false, 
+    "check_grid": true, 
+    "offset_val": "3.0", 
+    "do_overall": false, 
+    "use_pick_point": true
+}

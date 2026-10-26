@@ -1,0 +1,9 @@
+title: "Copy / Paste\n2D"
+author: "Hai To"
+tooltip: |
+  Copy and Paste 2D Annotations & Details:
+  - Universal view-to-view alignment: Tự động đồng bộ góc xoay 3D của mọi tấm Panel!
+  - Đáp chính xác từng milimet từ Base Point sang Target Point.
+  - Hỗ trợ toàn diện: Lines, Text, Detail Items, Filled Regions, Tags, Dimensions & Spot Elevations.
+  - Tùy chọn xoay thêm góc bất kỳ (15°, 30°, 45°, 90°, 180°...).
+  - Cho phép Paste giữa các Section khác nhau hoặc ngay trên cùng 1 View.

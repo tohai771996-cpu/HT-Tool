@@ -1,0 +1,24 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Vẽ Nét Cạnh Sàn (Bỏ Nét Khuất)" Width="450" SizeToContent="Height"
+        WindowStartupLocation="CenterScreen" Topmost="True" ResizeMode="NoResize">
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        
+        <TextBlock x:Name="LblTitle" Text="VẼ ĐƯỜNG BAO SÀN 2D" FontWeight="Bold" FontSize="16" Foreground="#005B9F" HorizontalAlignment="Center" Margin="0,0,0,20"/>
+        
+        <GroupBox Grid.Row="1" Header="Thiết lập nét vẽ" Margin="0,0,0,20" Padding="15">
+            <StackPanel>
+                <TextBlock x:Name="LblStats" Text="Đang chọn: 0 sàn" FontWeight="Bold" Margin="0,0,0,15"/>
+                <TextBlock Text="Chọn loại nét (Line Style) muốn vẽ:" Margin="0,0,0,5"/>
+                <ComboBox x:Name="CboLineStyle" Height="28" DisplayMemberPath="Name"/>
+            </StackPanel>
+        </GroupBox>
+        
+        <Button Grid.Row="2" x:Name="BtnExecute" Content="THỰC HIỆN VẼ" Background="#4CAF50" Foreground="White" FontWeight="Bold" Height="45"/>
+    </Grid>
+</Window>

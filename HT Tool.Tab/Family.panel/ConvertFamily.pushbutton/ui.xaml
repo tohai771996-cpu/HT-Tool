@@ -1,0 +1,201 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="HT Tool - Chuyển đổi Family &amp; Ánh xạ Tham số" Height="700" Width="750"
+        WindowStartupLocation="CenterScreen" Background="#F8FAFC"
+        ResizeMode="CanResizeWithGrip" MinHeight="600" MinWidth="680"
+        FontFamily="Segoe UI">
+  <Window.Resources>
+    <Style TargetType="Label">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Foreground" Value="#1E293B" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style TargetType="TextBlock">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Foreground" Value="#1E293B" />
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Padding" Value="6,4" />
+      <Setter Property="Height" Value="28" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style TargetType="RadioButton">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Foreground" Value="#334155" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Padding" Value="10,4" />
+    </Style>
+    <Style x:Key="CardBorder" TargetType="Border">
+      <Setter Property="Background" Value="#FFFFFF" />
+      <Setter Property="BorderBrush" Value="#E2E8F0" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="12" />
+      <Setter Property="Margin" Value="0,0,0,10" />
+    </Style>
+  </Window.Resources>
+
+  <Grid Margin="15">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <!-- Header -->
+    <StackPanel Grid.Row="0" Margin="0,0,0,10">
+      <TextBlock Text="Chuyển Đổi Family &amp; Ánh Xạ Tham Số (Family Converter)" FontSize="17" FontWeight="Bold" Foreground="#1C3D6C" />
+      <TextBlock Text="Đổi kiểu Family Instance trong dự án và tự động gán dữ liệu từ tham số cũ sang tham số mới" FontSize="12" Foreground="#64748B" Margin="0,2,0,0" />
+    </StackPanel>
+
+    <!-- Main Content -->
+    <Grid Grid.Row="1">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="*" />
+      </Grid.RowDefinitions>
+
+      <!-- Card 1: Selection (Source & Target) -->
+      <Border Grid.Row="0" Style="{StaticResource CardBorder}">
+        <StackPanel>
+          <TextBlock Text="1. Chọn Cặp Family Chuyển Đổi" FontWeight="Bold" Foreground="#1C3D6C" Margin="0,0,0,8" />
+          
+          <!-- Category Row -->
+          <Grid Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="130" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Label Grid.Column="0" Content="Hạng mục (Category):" FontWeight="SemiBold" />
+            <ComboBox x:Name="CmbCategory" Grid.Column="1" />
+          </Grid>
+
+          <!-- 2 Columns: Source vs Target -->
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="20" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Source Column (Old) -->
+            <Border Grid.Column="0" Background="#F1F5F9" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="10">
+              <StackPanel>
+                <TextBlock Text="FAMILY CŨ (NGUỒN CẦN ĐỔI)" FontWeight="Bold" Foreground="#B91C1C" FontSize="11" Margin="0,0,0,6" />
+                <Label Content="Family nguồn:" Padding="0,2" />
+                <ComboBox x:Name="CmbOldFamily" Margin="0,0,0,6" />
+                <Label Content="Type nguồn (chỉ định hoặc Tất cả):" Padding="0,2" />
+                <ComboBox x:Name="CmbOldType" />
+              </StackPanel>
+            </Border>
+
+            <!-- Arrow separator -->
+            <TextBlock Grid.Column="1" Text="➔" FontSize="18" FontWeight="Bold" Foreground="#0284C7" HorizontalAlignment="Center" VerticalAlignment="Center" />
+
+            <!-- Target Column (New) -->
+            <Border Grid.Column="2" Background="#ECFDF5" BorderBrush="#A7F3D0" BorderThickness="1" CornerRadius="4" Padding="10">
+              <StackPanel>
+                <TextBlock Text="FAMILY MỚI (ĐÍCH ĐẾN)" FontWeight="Bold" Foreground="#047857" FontSize="11" Margin="0,0,0,6" />
+                <Label Content="Family đích:" Padding="0,2" />
+                <ComboBox x:Name="CmbNewFamily" Margin="0,0,0,6" />
+                <Label Content="Type đích cần áp dụng:" Padding="0,2" />
+                <ComboBox x:Name="CmbNewType" />
+              </StackPanel>
+            </Border>
+          </Grid>
+        </StackPanel>
+      </Border>
+
+      <!-- Card 2: Scope & Status -->
+      <Border Grid.Row="1" Style="{StaticResource CardBorder}">
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <StackPanel Grid.Column="0" Orientation="Horizontal">
+            <Label Content="Phạm vi:" FontWeight="SemiBold" Margin="0,0,8,0" />
+            <RadioButton x:Name="RadScopeActiveView" Content="Active View" IsChecked="True" Margin="0,0,12,0" />
+            <RadioButton x:Name="RadScopeSelection" Content="Đối tượng đang chọn" Margin="0,0,12,0" />
+            <RadioButton x:Name="RadScopeProject" Content="Toàn bộ Dự án" Margin="0,0,8,0" />
+          </StackPanel>
+          <TextBlock x:Name="TxtCountInfo" Grid.Column="2" Text="Tìm thấy: 0 cấu kiện" FontWeight="Bold" Foreground="#0284C7" VerticalAlignment="Center" />
+        </Grid>
+      </Border>
+
+      <!-- Card 3: Mapping Table -->
+      <Border Grid.Row="2" Style="{StaticResource CardBorder}" Margin="0,0,0,5">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+
+          <!-- Mapping Header & Action Toolbar -->
+          <Grid Grid.Row="0" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Orientation="Horizontal">
+              <TextBlock Text="2. Bảng Ánh Xạ Tham Số (Instance Parameters)" FontWeight="Bold" Foreground="#1C3D6C" VerticalAlignment="Center" />
+              <TextBlock x:Name="TxtMappingCount" Text=" (0 tham số)" Foreground="#64748B" FontSize="11" Margin="4,0,0,0" VerticalAlignment="Center" />
+            </StackPanel>
+
+            <!-- Toolbar buttons -->
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+              <Button x:Name="BtnAutoMatch" Content="⚡ Khớp Nhanh (Auto Match)" Height="26" Margin="0,0,6,0" Background="#F0FDF4" Foreground="#15803D" BorderBrush="#86EFAC" FontWeight="SemiBold" />
+              <Button x:Name="BtnClearMap" Content="Bỏ Chọn Hết" Height="26" Margin="0,0,6,0" Background="#FEF2F2" Foreground="#B91C1C" BorderBrush="#FECACA" />
+              <Button x:Name="BtnSavePreset" Content="💾 Lưu Mẫu" Height="26" Margin="0,0,6,0" Background="#F8FAFC" Foreground="#334155" BorderBrush="#CBD5E1" />
+              <Button x:Name="BtnLoadPreset" Content="📂 Nạp Mẫu" Height="26" Background="#F8FAFC" Foreground="#334155" BorderBrush="#CBD5E1" />
+            </StackPanel>
+          </Grid>
+
+          <!-- Table Column Headers -->
+          <Border Grid.Row="1" Background="#E2E8F0" Padding="8,5" CornerRadius="3" Margin="0,0,0,4">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="280" />
+                <ColumnDefinition Width="40" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <TextBlock Grid.Column="0" Text="Tham số Nguồn (Family Cũ)" FontWeight="Bold" FontSize="11" Foreground="#334155" />
+              <TextBlock Grid.Column="1" Text="Gán sang" HorizontalAlignment="Center" FontWeight="Bold" FontSize="11" Foreground="#64748B" />
+              <TextBlock Grid.Column="2" Text="Tham số Đích (Family Mới)" FontWeight="Bold" FontSize="11" Foreground="#334155" Margin="5,0,0,0" />
+            </Grid>
+          </Border>
+
+          <!-- Scrollable Mapping Rows Container -->
+          <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="#FFFFFF">
+            <StackPanel x:Name="PnlMappingRows" Margin="0,2,0,2">
+              <TextBlock Text="Vui lòng chọn Family Cũ và Family Mới để hiển thị danh sách tham số ánh xạ." 
+                         Foreground="#94A3B8" FontStyle="Italic" Margin="10,20,10,10" HorizontalAlignment="Center" />
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+      </Border>
+    </Grid>
+
+    <!-- Footer Buttons -->
+    <Grid Grid.Row="2" Margin="0,8,0,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="140" />
+        <ColumnDefinition Width="100" />
+      </Grid.ColumnDefinitions>
+      <TextBlock x:Name="TxtFooterStatus" Grid.Column="0" Text="Sẵn sàng chuyển đổi" Foreground="#64748B" VerticalAlignment="Center" />
+      <Button x:Name="BtnConvert" Grid.Column="1" Content="Chuyển Đổi (Convert)" Height="32" Margin="0,0,8,0"
+              Background="#1C3D6C" Foreground="#FFFFFF" FontWeight="Bold" BorderThickness="0" />
+      <Button x:Name="BtnCancel" Grid.Column="2" Content="Đóng" Height="32"
+              Background="#E2E8F0" Foreground="#334155" BorderThickness="0" />
+    </Grid>
+  </Grid>
+</Window>

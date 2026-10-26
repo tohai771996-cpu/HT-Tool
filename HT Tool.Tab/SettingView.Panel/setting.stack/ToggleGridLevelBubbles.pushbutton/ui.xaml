@@ -1,0 +1,105 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Bật / Tắt Đầu Trục Grid &amp; Level" 
+        Height="570" Width="740" 
+        WindowStartupLocation="CenterScreen" 
+        Topmost="True">
+    
+    <Grid Margin="15">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        
+        <TextBlock Text="CÀI ĐẶT BẬT / TẮT ĐẦU TRỤC GRID &amp; CAO ĐỘ LEVEL" 
+                   FontWeight="Bold" FontSize="16" Foreground="#005B9F" 
+                   HorizontalAlignment="Center" Margin="0,0,0,15"/>
+                   
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="15"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            
+            <!-- GRID PANEL -->
+            <GroupBox Header="📌 GRID (Lưới Trục)" Grid.Column="0" FontWeight="SemiBold" Padding="10">
+                <StackPanel>
+                    <CheckBox x:Name="ChkEnableGrid" Content="Xử lý Grid (Lưới trục)" IsChecked="True" FontWeight="Bold" Foreground="#005B9F" Margin="0,0,0,10"/>
+                    
+                    <TextBlock Text="Đầu 1 (Start Point / End 0):" Margin="0,5,0,2" FontSize="11" Foreground="#555555"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                        <RadioButton x:Name="RadioGridEnd0Show" Content="Bật" GroupName="GridEnd0" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="RadioGridEnd0Hide" Content="Tắt" GroupName="GridEnd0" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="RadioGridEnd0Toggle" Content="Đảo ngược" GroupName="GridEnd0" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="RadioGridEnd0Keep" Content="Giữ nguyên" GroupName="GridEnd0" IsChecked="True"/>
+                    </StackPanel>
+                    
+                    <TextBlock Text="Đầu 2 (End Point / End 1):" Margin="0,5,0,2" FontSize="11" Foreground="#555555"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,15">
+                        <RadioButton x:Name="RadioGridEnd1Show" Content="Bật" GroupName="GridEnd1" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="RadioGridEnd1Hide" Content="Tắt" GroupName="GridEnd1" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="RadioGridEnd1Toggle" Content="Đảo ngược" GroupName="GridEnd1" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="RadioGridEnd1Keep" Content="Giữ nguyên" GroupName="GridEnd1" IsChecked="True"/>
+                    </StackPanel>
+                    
+                    <TextBlock Text="Tùy chọn nhanh Grid:" FontWeight="Bold" FontSize="11" Margin="0,5,0,5"/>
+                    <UniformGrid Columns="2" Margin="0,0,0,5">
+                        <Button x:Name="BtnGridBothShow" Content="Bật cả 2 đầu" Margin="2" Padding="4,4"/>
+                        <Button x:Name="BtnGridBothHide" Content="Tắt cả 2 đầu" Margin="2" Padding="4,4"/>
+                        <Button x:Name="BtnGridEnd0Only" Content="Chỉ bật Đầu 1" Margin="2" Padding="4,4"/>
+                        <Button x:Name="BtnGridEnd1Only" Content="Chỉ bật Đầu 2" Margin="2" Padding="4,4"/>
+                    </UniformGrid>
+                </StackPanel>
+            </GroupBox>
+            
+            <!-- LEVEL PANEL -->
+            <GroupBox Header="📏 LEVEL (Cao Độ)" Grid.Column="2" FontWeight="SemiBold" Padding="10">
+                <StackPanel>
+                    <CheckBox x:Name="ChkEnableLevel" Content="Xử lý Level (Cao độ)" IsChecked="True" FontWeight="Bold" Foreground="#005B9F" Margin="0,0,0,10"/>
+                    
+                    <TextBlock Text="Đầu 1 (Start Point / End 0):" Margin="0,5,0,2" FontSize="11" Foreground="#555555"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                        <RadioButton x:Name="RadioLevelEnd0Show" Content="Bật" GroupName="LevelEnd0" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="RadioLevelEnd0Hide" Content="Tắt" GroupName="LevelEnd0" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="RadioLevelEnd0Toggle" Content="Đảo ngược" GroupName="LevelEnd0" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="RadioLevelEnd0Keep" Content="Giữ nguyên" GroupName="LevelEnd0" IsChecked="True"/>
+                    </StackPanel>
+                    
+                    <TextBlock Text="Đầu 2 (End Point / End 1):" Margin="0,5,0,2" FontSize="11" Foreground="#555555"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,15">
+                        <RadioButton x:Name="RadioLevelEnd1Show" Content="Bật" GroupName="LevelEnd1" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="RadioLevelEnd1Hide" Content="Tắt" GroupName="LevelEnd1" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="RadioLevelEnd1Toggle" Content="Đảo ngược" GroupName="LevelEnd1" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="RadioLevelEnd1Keep" Content="Giữ nguyên" GroupName="LevelEnd1" IsChecked="True"/>
+                    </StackPanel>
+                    
+                    <TextBlock Text="Tùy chọn nhanh Level:" FontWeight="Bold" FontSize="11" Margin="0,5,0,5"/>
+                    <UniformGrid Columns="2" Margin="0,0,0,5">
+                        <Button x:Name="BtnLevelBothShow" Content="Bật cả 2 đầu" Margin="2" Padding="4,4"/>
+                        <Button x:Name="BtnLevelBothHide" Content="Tắt cả 2 đầu" Margin="2" Padding="4,4"/>
+                        <Button x:Name="BtnLevelEnd0Only" Content="Chỉ bật Đầu 1" Margin="2" Padding="4,4"/>
+                        <Button x:Name="BtnLevelEnd1Only" Content="Chỉ bật Đầu 2" Margin="2" Padding="4,4"/>
+                    </UniformGrid>
+                </StackPanel>
+            </GroupBox>
+        </Grid>
+        
+        <!-- SCOPE SELECTION -->
+        <GroupBox Header="🎯 PHẠM VI ÁP DỤNG" Grid.Row="2" Margin="0,15,0,0" Padding="10">
+            <WrapPanel HorizontalAlignment="Center">
+                <RadioButton x:Name="RadioScopeRegion" Content="🔲 Quét vùng trên View (Tự nhận diện đầu trục)" GroupName="Scope" IsChecked="True" Margin="0,0,20,5" FontWeight="Bold" Foreground="#005B9F"/>
+                <RadioButton x:Name="RadioScopeActiveView" Content="View hiện hành" GroupName="Scope" Margin="0,0,20,5"/>
+                <RadioButton x:Name="RadioScopeSelection" Content="Đối tượng đang chọn" GroupName="Scope" Margin="0,0,20,5"/>
+                <RadioButton x:Name="RadioScopeAllViews" Content="Tất cả 2D Views trong Dự án" GroupName="Scope" Margin="0,0,0,5"/>
+            </WrapPanel>
+        </GroupBox>
+        
+        <!-- EXECUTE BUTTON -->
+        <Grid Grid.Row="3" Margin="0,15,0,0">
+            <Button x:Name="BtnExecute" Content="THỰC THI (APPLY)" FontWeight="Bold" Background="#4CAF50" Foreground="White" Height="40" Width="220" HorizontalAlignment="Center"/>
+        </Grid>
+    </Grid>
+</Window>

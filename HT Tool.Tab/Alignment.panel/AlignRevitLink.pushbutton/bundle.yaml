@@ -1,0 +1,8 @@
+title: "Link & Khớp\nRevit Link"
+tooltip: |
+  Tự động nạp (Link) và khớp vị trí file Revit Link vào đúng hệ trục tọa độ của Host:
+  - Hỗ trợ chọn file .rvt từ ổ đĩa để Link trực tiếp vào mô hình (2 trong 1).
+  - Tự động nhận diện 2 trục giao nhau và Level tương ứng giữa 2 file.
+  - Cân chỉnh chính xác vị trí Mặt bằng (X, Y), Góc xoay (Rotation) và Cao độ tầng (Z).
+  - Tự động gỡ ghim (Unpin) và ghim lại an toàn sau khi dịch chuyển.
+author: "Hai To"

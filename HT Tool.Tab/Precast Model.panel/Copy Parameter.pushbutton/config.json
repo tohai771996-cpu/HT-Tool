@@ -1,0 +1,12 @@
+{
+  "prefix": "", 
+  "overwrite": true, 
+  "family_name": "HPCE_FERRULE-PROP W BRACING_V3", 
+  "type_name": "<Tất cả Type>", 
+  "target_param": "PANEL MARK", 
+  "category_name": "Generic Models", 
+  "skip_empty": true, 
+  "source_param": "Assembly Name", 
+  "scope": "view", 
+  "suffix": ""
+}

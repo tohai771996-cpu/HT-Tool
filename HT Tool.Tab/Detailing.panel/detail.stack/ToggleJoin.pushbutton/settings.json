@@ -1,0 +1,9 @@
+{
+    "unjoin_geom": true, 
+    "check_wall": true, 
+    "check_column": false, 
+    "action": "disallow", 
+    "end_choice": "both", 
+    "scope": "selection", 
+    "check_beam": false
+}

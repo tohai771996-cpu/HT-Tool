@@ -1,0 +1,7 @@
+title: "Set Panel\nElev"
+author: "Hai To"
+tooltip: |
+  Extracts and writes the Bottom and Top elevations (Z-coordinates) of precast panels (Walls/Instances) into user-selected parameters.
+  - Computes exact geometric bounding box limits.
+  - Automatically handles unit conversions and data types (String/Double).
+  - Remembers your parameter choices.

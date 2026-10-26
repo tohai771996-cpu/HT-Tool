@@ -1,0 +1,19 @@
+=== FLIP DIM DIAGNOSTIC LOG: 2026-10-22 15:08:16 ===
+[15:08:16] START: Script.py da duoc goi thanh cong.
+[15:08:16] PASS: AddReference RevitAPI & PresentationFramework OK.
+[15:08:17] PASS: Imports Revit API & pyrevit OK. Doc: 261081 - Storelocal - CEN_HAI
+[15:08:17] MAIN: Duong dan ui.xaml: Z:\PROJECTS\HPCE\0001-REVIT FAMILY\pyHD\HT Tool.extension\HT Tool.Tab\Precast.panel\Flip Dim.pushbutton\ui.xaml
+[15:08:17] MAIN: Preselected dims count = 1
+[15:08:17] MAIN: Doc xaml_str thanh cong (length = 4501 chars)
+[15:08:17] MAIN: Dang goi FlipDimWindow...
+[15:08:17] FlipDimWindow: Dang khoi tao base WPFWindow...
+[15:08:17] FlipDimWindow: Base WPFWindow khoi tao thanh cong.
+[15:08:17] FlipDimWindow: So luong preselected: 1
+[15:08:17] FlipDimWindow: Dang ky Event Handlers thanh cong.
+[15:08:17] MAIN: Goi win.ShowDialog()...
+[15:08:19] MAIN: win.ShowDialog() da dong. Action = APPLY_PRESELECTED
+[15:08:19] MAIN: Dang chay transaction cho preselected dims...
+[15:08:19] INFO: Dim Id 2369082 curve la Unbound Line. Tao Bound Line dao chieu (-Dir).
+[15:08:19] PASS: Da lat thanh cong Dim Id 2369082 -> Dim moi Id 2372202
+[15:08:19] MAIN: Hoan thanh transaction. So luong = 1
+[15:08:20] FINISH: main() da ket thuc binh thuong.

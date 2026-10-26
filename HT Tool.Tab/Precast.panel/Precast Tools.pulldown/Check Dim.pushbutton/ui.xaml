@@ -1,0 +1,32 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Dimension QC Tool" Height="380" Width="400"
+        WindowStartupLocation="CenterScreen"
+        Topmost="True"
+        ResizeMode="NoResize">
+    <Grid Margin="15">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="10"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="15"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="10"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        
+        <TextBlock Grid.Row="0" Text="Các Family đang được Dimension (Tick để tô màu):" FontWeight="Bold" FontSize="13"/>
+        
+        <ListBox x:Name="lstFamilies" Grid.Row="2" Background="#FAFAFA" BorderBrush="#CCCCCC">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" Content="{Binding DisplayName}" Margin="0,2,0,2" FontSize="13" Foreground="{Binding ColorHex}" FontWeight="SemiBold"/>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+        
+        <Button x:Name="btnCheck" Grid.Row="4" Height="40" Content="🔍 TÔ MÀU KIỂM TRA DIM" Background="#FF2196F3" Foreground="White" FontWeight="Bold" FontSize="14"/>
+        
+        <Button x:Name="btnClear" Grid.Row="6" Height="40" Content="🧹 TRẢ VỀ MÀU MẶC ĐỊNH" Background="#FFF44336" Foreground="White" FontWeight="Bold" FontSize="14"/>
+    </Grid>
+</Window>
