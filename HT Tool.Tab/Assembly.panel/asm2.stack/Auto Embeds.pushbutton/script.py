@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 __title__ = "Auto Embeds"
 __doc__ = """Tự động tìm kiếm và bổ sung toàn bộ bản mã, phụ kiện kết nối, cốt thép lân cận vào các Assembly được chọn.
 Cách dùng: Chọn 1 hoặc nhiều Assembly, sau đó bấm nút này."""
@@ -29,15 +29,23 @@ def main():
         return
 
     # Categories to look for
-    categories = [
-        DB.BuiltInCategory.OST_StructuralConnections,
-        DB.BuiltInCategory.OST_GenericModel,
-        DB.BuiltInCategory.OST_SpecialityEquipment,
-        DB.BuiltInCategory.OST_Parts,
-        DB.BuiltInCategory.OST_StructuralFraming,
-        DB.BuiltInCategory.OST_Rebar,
-        DB.BuiltInCategory.OST_FabricReinforcement
+    cat_names = [
+        "OST_StructConnections",
+        "OST_StructConnectionPlates",
+        "OST_StructConnectionBolts",
+        "OST_StructConnectionAnchors",
+        "OST_GenericModel",
+        "OST_SpecialityEquipment",
+        "OST_Parts",
+        "OST_StructuralFraming",
+        "OST_Rebar",
+        "OST_FabricReinforcement"
     ]
+    categories = []
+    for cname in cat_names:
+        bic = getattr(DB.BuiltInCategory, cname, None)
+        if bic is not None:
+            categories.append(bic)
     
     tol_ft = 50.0 / 304.8 # 50mm
     total_added = 0

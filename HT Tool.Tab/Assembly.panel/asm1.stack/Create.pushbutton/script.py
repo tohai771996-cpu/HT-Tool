@@ -205,21 +205,28 @@ def find_neighboring_embeds(host_element, tolerance_mm, include_embeds, include_
     outline = DB.Outline(min_pt, max_pt)
     bb_filter = DB.BoundingBoxIntersectsFilter(outline)
     
-    categories = []
+    cat_names = []
     if include_embeds:
-        categories.extend([
-            DB.BuiltInCategory.OST_StructuralConnections,
-            DB.BuiltInCategory.OST_GenericModel,
-            DB.BuiltInCategory.OST_SpecialityEquipment,
-            DB.BuiltInCategory.OST_Parts,
-            DB.BuiltInCategory.OST_StructuralFraming
+        cat_names.extend([
+            "OST_StructConnections",
+            "OST_StructConnectionPlates",
+            "OST_StructConnectionBolts",
+            "OST_StructConnectionAnchors",
+            "OST_GenericModel",
+            "OST_SpecialityEquipment",
+            "OST_Parts",
+            "OST_StructuralFraming"
         ])
     if include_rebar:
-        categories.extend([
-            DB.BuiltInCategory.OST_Rebar,
-            DB.BuiltInCategory.OST_FabricReinforcement
+        cat_names.extend([
+            "OST_Rebar",
+            "OST_FabricReinforcement"
         ])
-        
+    categories = []
+    for cname in cat_names:
+        bic = getattr(DB.BuiltInCategory, cname, None)
+        if bic is not None:
+            categories.append(bic)
     if not categories:
         return embed_ids
         
