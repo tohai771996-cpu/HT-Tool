@@ -287,6 +287,7 @@ def find_neighboring_embeds(host_element, tolerance_mm, include_embeds, include_
     search_expand = max(abs(tol_ft), 0.1)
     min_pt = DB.XYZ(bbox.Min.X - search_expand, bbox.Min.Y - search_expand, bbox.Min.Z - max(tol_ft, 0.1))
     max_pt = DB.XYZ(bbox.Max.X + search_expand, bbox.Max.Y + search_expand, bbox.Max.Z + max(tol_ft, 0.1))
+    outline = DB.Outline(min_pt, max_pt)
     bb_filter = DB.BoundingBoxIntersectsFilter(outline)
     
     cat_names = []
