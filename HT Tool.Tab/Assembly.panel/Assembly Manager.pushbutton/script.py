@@ -50,6 +50,56 @@ def sanitize_name(raw_name):
     cleaned = re.sub(r'[\\:\{\}\[\]\|;<>?\´`~*]', '_', raw_name.strip())
     return cleaned if cleaned else "Assembly"
 
+def get_type_name(elem):
+    """Lấy tên Type an toàn tuyệt đối trong Revit API / IronPython.
+    Khắc phục triệt để lỗi AttributeError: Name do ElementType.Name ẩn property getter."""
+    if not elem:
+        return ""
+    try:
+        val = DB.Element.Name.__get__(elem)
+        if val:
+            return val
+    except Exception:
+        pass
+    try:
+        p = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME)
+        if p and p.AsString():
+            return p.AsString()
+    except Exception:
+        pass
+    try:
+        p = elem.get_Parameter(DB.BuiltInParameter.SYMBOL_NAME_PARAM)
+        if p and p.AsString():
+            return p.AsString()
+    except Exception:
+        pass
+    try:
+        return elem.Name
+    except Exception:
+        return ""
+
+def set_type_name(elem, target_name):
+    """Đổi tên Type an toàn, tự động thêm hậu tố _1, _2 nếu trùng tên trong dự án."""
+    if not elem or not target_name:
+        return ""
+    cur = get_type_name(elem)
+    if cur == target_name:
+        return cur
+    new_name = target_name
+    counter = 1
+    while True:
+        try:
+            try:
+                elem.Name = new_name
+            except AttributeError:
+                DB.Element.Name.__set__(elem, new_name)
+            return new_name
+        except Exception:
+            new_name = "{}_{}".format(target_name, counter)
+            counter += 1
+            if counter > 99:
+                return cur
+
 # --- Data Model for Assembly Item ---
 class AssemblyRowModel(object):
     def __init__(self, asm, asm_views, asm_sheet):
@@ -59,7 +109,7 @@ class AssemblyRowModel(object):
         
         # Name
         asm_type = doc.GetElement(asm.GetTypeId())
-        self.AssemblyName = asm_type.Name if asm_type else asm.Name
+        self.AssemblyName = get_type_name(asm_type) if asm_type else (asm.Name if hasattr(asm, 'Name') else 'Assembly')
         
         # Category
         self.CategoryName = asm.Category.Name if asm.Category else "Assembly"
@@ -198,18 +248,8 @@ class AssemblyManagerWindow(forms.WPFWindow):
                 new_name = sanitize_name("{}{:02d}".format(prefix, start_num + i))
                 asm_type = doc.GetElement(r.asm.GetTypeId())
                 if asm_type:
-                    counter = 1
-                    target_name = new_name
-                    while True:
-                        try:
-                            asm_type.Name = target_name
-                            r.AssemblyName = target_name
-                            break
-                        except Exception:
-                            target_name = "{}_{}".format(new_name, counter)
-                            counter += 1
-                            if counter > 99:
-                                break
+                    final_name = set_type_name(asm_type, new_name)
+                    r.AssemblyName = final_name
                                 
         self.lvAssemblies.Items.Refresh()
         forms.alert(u"Đã đổi tên thành công cho {} Assembly!".format(len(checked)), title=u"Thành công")
@@ -275,7 +315,7 @@ def main():
 
     # Build row models
     rows = []
-    for asm in sorted(assemblies, key=lambda x: x.Name):
+    for asm in sorted(assemblies, key=lambda x: get_type_name(doc.GetElement(x.GetTypeId())) or (x.Name if hasattr(x, 'Name') else '')):
         aid_val = asm.Id.IntegerValue
         views = asm_views_map.get(aid_val, [])
         sheet = asm_sheet_map.get(aid_val, None)

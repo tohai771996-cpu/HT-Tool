@@ -24,6 +24,34 @@ valid_element_ids = List[DB.ElementId]()
 elements_to_add = [el for el in selection if not isinstance(el, DB.AssemblyInstance)]
 
 # --- Check if element is a VOID family (Recess, opening, void cuts) ---
+def get_type_name(elem):
+    """Lấy tên Type an toàn tuyệt đối trong Revit API / IronPython.
+    Khắc phục triệt để lỗi AttributeError: Name do ElementType.Name ẩn property getter."""
+    if not elem:
+        return ""
+    try:
+        val = DB.Element.Name.__get__(elem)
+        if val:
+            return val
+    except Exception:
+        pass
+    try:
+        p = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME)
+        if p and p.AsString():
+            return p.AsString()
+    except Exception:
+        pass
+    try:
+        p = elem.get_Parameter(DB.BuiltInParameter.SYMBOL_NAME_PARAM)
+        if p and p.AsString():
+            return p.AsString()
+    except Exception:
+        pass
+    try:
+        return elem.Name
+    except Exception:
+        return ""
+
 def is_void_family(elem):
     """Kiểm tra xem đối tượng có phải là Family VOID (khoét lỗ, cắt rãnh) hay không.
     Bỏ qua void tube (ống luồn / ống gen grout đúc sẵn được giữ lại làm cấu kiện thật)."""
@@ -35,16 +63,22 @@ def is_void_family(elem):
         if isinstance(elem, DB.FamilyInstance):
             sym = elem.Symbol
             if sym:
-                fam = sym.Family
-                if fam and fam.Name:
-                    names.append(fam.Name)
-                if sym.Name:
-                    names.append(sym.Name)
+                try:
+                    fam = sym.Family
+                    if fam and fam.Name:
+                        names.append(fam.Name)
+                except Exception:
+                    pass
+                s_name = get_type_name(sym)
+                if s_name:
+                    names.append(s_name)
                     
         type_elem = doc.GetElement(elem.GetTypeId())
         if type_elem:
             names.append(getattr(type_elem, "FamilyName", "") or "")
-            names.append(getattr(type_elem, "Name", "") or "")
+            t_name = get_type_name(type_elem)
+            if t_name:
+                names.append(t_name)
             
         if elem.Name:
             names.append(elem.Name)

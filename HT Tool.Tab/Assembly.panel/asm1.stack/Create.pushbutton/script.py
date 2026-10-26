@@ -56,6 +56,56 @@ def sanitize_name(name):
         return "Assembly"
     return re.sub(r'[\\:\{\}\[\]\|;<>?\´`~]', '_', name.strip())
 
+def get_type_name(elem):
+    """Lấy tên Type an toàn tuyệt đối trong Revit API / IronPython.
+    Khắc phục triệt để lỗi AttributeError: Name do ElementType.Name ẩn property getter."""
+    if not elem:
+        return ""
+    try:
+        val = DB.Element.Name.__get__(elem)
+        if val:
+            return val
+    except Exception:
+        pass
+    try:
+        p = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME)
+        if p and p.AsString():
+            return p.AsString()
+    except Exception:
+        pass
+    try:
+        p = elem.get_Parameter(DB.BuiltInParameter.SYMBOL_NAME_PARAM)
+        if p and p.AsString():
+            return p.AsString()
+    except Exception:
+        pass
+    try:
+        return elem.Name
+    except Exception:
+        return ""
+
+def set_type_name(elem, target_name):
+    """Đổi tên Type an toàn, tự động thêm hậu tố _1, _2 nếu trùng tên trong dự án."""
+    if not elem or not target_name:
+        return ""
+    cur = get_type_name(elem)
+    if cur == target_name:
+        return cur
+    new_name = target_name
+    counter = 1
+    while True:
+        try:
+            try:
+                elem.Name = new_name
+            except AttributeError:
+                DB.Element.Name.__set__(elem, new_name)
+            return new_name
+        except Exception:
+            new_name = "{}_{}".format(target_name, counter)
+            counter += 1
+            if counter > 99:
+                return cur
+
 def is_void_family(elem):
     """Kiểm tra xem đối tượng có phải là Family VOID (khoét lỗ, cắt rãnh) hay không.
     Bỏ qua void tube (ống luồn / ống gen grout đúc sẵn được giữ lại làm cấu kiện thật)."""
@@ -67,10 +117,15 @@ def is_void_family(elem):
         type_elem = doc.GetElement(elem.GetTypeId())
         if type_elem:
             names.append(getattr(type_elem, "FamilyName", "") or "")
-            names.append(getattr(type_elem, "Name", "") or "")
+            t_name = get_type_name(type_elem)
+            if t_name:
+                names.append(t_name)
             
-        if elem.Name:
-            names.append(elem.Name)
+        try:
+            if elem.Name:
+                names.append(elem.Name)
+        except Exception:
+            pass
             
         p_fam = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_FAMILY_NAME)
         if p_fam and p_fam.AsString():
@@ -110,7 +165,7 @@ class WallItemModel(object):
             p_typemark = wall_type.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_MARK)
             if p_typemark and p_typemark.AsString():
                 self.TypeMark = p_typemark.AsString().strip()
-            self.WallType = wall_type.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME).AsString() or wall_type.Name
+            self.WallType = get_type_name(wall_type) or "Wall"
         else:
             self.WallType = "Wall"
             
@@ -472,7 +527,13 @@ def quick_create_manual(selection):
     if not mark_val:
         mark_val = "Assembly_{}".format(main_elem.Id.IntegerValue if main_elem else "1")
 
-    existing_types_map = {t.Id.IntegerValue: t.Name for t in DB.FilteredElementCollector(doc).OfClass(DB.AssemblyType).ToElements()}
+    existing_types_map = {}
+    try:
+        col = DB.FilteredElementCollector(doc).OfClass(DB.AssemblyType).ToElements()
+        for t in col:
+            existing_types_map[t.Id.IntegerValue] = get_type_name(t)
+    except Exception:
+        pass
 
     tg = DB.TransactionGroup(doc, "Quick Create Assembly")
     tg.Start()
@@ -507,24 +568,13 @@ def quick_create_manual(selection):
             t2 = DB.Transaction(doc, "Rename Type")
             t2.Start()
             asm_type = doc.GetElement(assembly.GetTypeId())
-            if asm_type:
-                new_name = mark_val
-                counter = 1
-                while True:
-                    try:
-                        asm_type.Name = new_name
-                        break
-                    except Exception:
-                        new_name = "{}_{}".format(mark_val, counter)
-                        counter += 1
-                        if counter > 99:
-                            break
+            final_name = set_type_name(asm_type, mark_val) if asm_type else mark_val
             t2.Commit()
 
             uidoc.Selection.SetElementIds(List[DB.ElementId]([assembly.Id]))
             tg.Assimilate()
             forms.alert(u"Tạo thành công Assembly: {}\n(Gồm {} cấu kiện)".format(
-                asm_type.Name if asm_type else mark_val, valid_ids.Count), title="Thành công")
+                final_name or mark_val, valid_ids.Count), title="Thành công")
     except Exception as ex:
         tg.RollBack()
         forms.alert(u"Lỗi khi tạo Assembly:\n{}".format(str(ex)), title="Lỗi")
@@ -635,7 +685,13 @@ def main():
         claimed_ids = set()
         created_assembly_ids = []
         skipped_names = []
-        existing_types_map = {t.Id.IntegerValue: t.Name for t in DB.FilteredElementCollector(doc).OfClass(DB.AssemblyType).ToElements()}
+        existing_types_map = {}
+        try:
+            col = DB.FilteredElementCollector(doc).OfClass(DB.AssemblyType).ToElements()
+            for t in col:
+                existing_types_map[t.Id.IntegerValue] = get_type_name(t)
+        except Exception:
+            pass
         matched_warnings = []
         
         tg = DB.TransactionGroup(doc, "Batch Create Precast Assemblies")
@@ -728,21 +784,10 @@ def main():
                     t2 = DB.Transaction(doc, "Rename Assembly Type")
                     t2.Start()
                     asm_type = doc.GetElement(assembly.GetTypeId())
-                    if asm_type:
-                        new_name = target_name
-                        counter = 1
-                        while True:
-                            try:
-                                asm_type.Name = new_name
-                                break
-                            except Exception:
-                                new_name = "{}_{}".format(target_name, counter)
-                                counter += 1
-                                if counter > 99:
-                                    break
+                    final_name = set_type_name(asm_type, target_name) if asm_type else target_name
                     t2.Commit()
                     if asm_type:
-                        existing_types_map[type_id.IntegerValue] = asm_type.Name
+                        existing_types_map[type_id.IntegerValue] = final_name
                 
                 created_assembly_ids.append(assembly.Id)
                 
@@ -756,8 +801,11 @@ def main():
             msg = u"Đã tạo thành công {} Assembly ({})!\n".format(len(created_assembly_ids), mode_desc)
             if total_embeds_count > 0:
                 msg += u"Tổng cộng {} chi tiết bản mã / phụ kiện kèm theo.\n".format(total_embeds_count)
+            if matched_warnings:
+                msg += u"\n⚠️ THÔNG BÁO TRÙNG ASSEMBLY HÌNH HỌC:\n"
+                msg += u"\n".join(matched_warnings) + u"\n\n(Revit tự động gộp các tấm có chi tiết giống nhau vào cùng 1 Type. Mã định danh riêng đã được lưu vào tham số Mark của từng tấm)."
             if skipped_names:
-                msg += u"Bỏ qua {} tường không hợp lệ:\n{}".format(len(skipped_names), ", ".join(skipped_names))
+                msg += u"\nBỏ qua {} tường không hợp lệ:\n{}".format(len(skipped_names), ", ".join(skipped_names))
                 
             forms.alert(msg, title="Thành công")
             

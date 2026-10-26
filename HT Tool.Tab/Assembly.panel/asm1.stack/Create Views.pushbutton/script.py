@@ -449,10 +449,9 @@ with revit.Transaction("Create Assembly Views"):
             assembly_type = doc.GetElement(type_id)
             type_name = ""
             if assembly_type:
-                name_param = assembly_type.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME)
-                type_name = name_param.AsString() if name_param else assembly_type.Name
+                type_name = get_type_name(assembly_type)
             else:
-                type_name = assembly.Name
+                type_name = assembly.Name if hasattr(assembly, "Name") else "Assembly" 
             
             created_views = []
             created_schedules = []
