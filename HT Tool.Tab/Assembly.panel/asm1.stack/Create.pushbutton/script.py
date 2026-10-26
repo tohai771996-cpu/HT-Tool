@@ -165,8 +165,8 @@ class CreateAssemblyBatchWindow(forms.WPFWindow):
             
         try:
             tol = float(self.txtTolerance.Text.strip())
-            if tol < 0:
-                tol = 0
+# allow negative tolerance (offset inward)
+
         except Exception:
             tol = 50.0
         self.tolerance_mm = tol
@@ -206,7 +206,8 @@ def is_element_in_wall_zone(elem, host_wall, tol_ft):
             return False
         if (cand_box.Max.Y < wall_box.Min.Y - tol_ft) or (cand_box.Min.Y > wall_box.Max.Y + tol_ft):
             return False
-        if (cand_box.Max.Z < wall_box.Min.Z - tol_ft) or (cand_box.Min.Z > wall_box.Max.Z + tol_ft):
+        tol_z = max(tol_ft, 0.0)
+        if (cand_box.Max.Z < wall_box.Min.Z - tol_z) or (cand_box.Min.Z > wall_box.Max.Z + tol_z):
             return False
 
         # 2. Precise analytical vector projection for Walls
@@ -259,10 +260,10 @@ def find_neighboring_embeds(host_element, tolerance_mm, include_embeds, include_
     if not bbox:
         return embed_ids
         
-    tol_ft = max(tolerance_mm, 0.0) / 304.8
-    min_pt = DB.XYZ(bbox.Min.X - tol_ft, bbox.Min.Y - tol_ft, bbox.Min.Z - tol_ft)
-    max_pt = DB.XYZ(bbox.Max.X + tol_ft, bbox.Max.Y + tol_ft, bbox.Max.Z + tol_ft)
-    outline = DB.Outline(min_pt, max_pt)
+    tol_ft = tolerance_mm / 304.8
+    search_expand = max(abs(tol_ft), 0.1)
+    min_pt = DB.XYZ(bbox.Min.X - search_expand, bbox.Min.Y - search_expand, bbox.Min.Z - max(tol_ft, 0.1))
+    max_pt = DB.XYZ(bbox.Max.X + search_expand, bbox.Max.Y + search_expand, bbox.Max.Z + max(tol_ft, 0.1))
     bb_filter = DB.BoundingBoxIntersectsFilter(outline)
     
     cat_names = []
@@ -401,7 +402,7 @@ def main():
             for item in active_items:
                 host_wall = item.wall
                 target_name = item.AssemblyName
-                tol_ft = max(window.tolerance_mm, 0.0) / 304.8
+                tol_ft = window.tolerance_mm / 304.8
                 
                 # Gom phụ kiện lân cận
                 embed_ids = find_neighboring_embeds(

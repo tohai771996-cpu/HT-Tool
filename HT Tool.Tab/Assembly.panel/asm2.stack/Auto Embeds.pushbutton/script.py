@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 __title__ = "Auto Embeds"
 __doc__ = """Tự động tìm kiếm và bổ sung toàn bộ bản mã, phụ kiện kết nối, cốt thép lân cận vào các Assembly được chọn.
 Cách dùng: Chọn 1 hoặc nhiều Assembly, sau đó bấm nút này."""
@@ -23,7 +23,8 @@ def is_element_in_wall_zone(elem, host_wall, tol_ft):
             return False
         if (cand_box.Max.Y < wall_box.Min.Y - tol_ft) or (cand_box.Min.Y > wall_box.Max.Y + tol_ft):
             return False
-        if (cand_box.Max.Z < wall_box.Min.Z - tol_ft) or (cand_box.Min.Z > wall_box.Max.Z + tol_ft):
+        tol_z = max(tol_ft, 0.0)
+        if (cand_box.Max.Z < wall_box.Min.Z - tol_z) or (cand_box.Min.Z > wall_box.Max.Z + tol_z):
             return False
 
         # 2. Precise analytical vector projection for Walls
