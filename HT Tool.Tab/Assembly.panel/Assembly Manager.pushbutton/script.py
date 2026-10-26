@@ -97,9 +97,9 @@ class AssemblyManagerEventHandler(IExternalEventHandler):
 
 # --- Data Model for Assembly Item (Hoàn toàn tự chứa, sử dụng self/cls không phụ thuộc globals) ---
 class AssemblyRowModel(object):
-    PARAM_NAMES_IFC = ["FOR CONSTRUCTION", "FOR_CONSTRUCTION", "ISSUE FOR CONSTRUCTION", "IFC"]
-    PARAM_NAMES_IFA = ["FOR APPROVAL", "FOR_APPROVAL", "ISSUE FOR APPROVAL", "IFA"]
-    PARAM_NAMES_PREP = ["FOR PREPARATION", "FOR_PREPARATION", "ISSUE FOR PREPARATION", "PREPARATION", "FOR PREOARATION"]
+    PARAM_NAMES_IFC = ["FOR CONSTRUCTION", "FOR_CONSTRUCTION", "ISSUE FOR CONSTRUCTION"]
+    PARAM_NAMES_IFA = ["FOR APPROVAL", "FOR_APPROVAL", "ISSUE FOR APPROVAL"]
+    PARAM_NAMES_PREP = ["FOR PREPARATION", "FOR_PREPARATION", "ISSUE FOR PREPARATION", "FOR PREOARATION"]
 
     @classmethod
     def get_type_name(cls, elem):
@@ -161,26 +161,32 @@ class AssemblyRowModel(object):
         if not tb:
             return False
             
+        norm_candidates = set(c.strip().lower() for c in candidate_names)
+
         # 1. Tra cứu trực tiếp theo danh sách tên tham số chính xác
         for c_name in candidate_names:
+            try:
+                p = tb.LookupParameter(c_name)
+                if p and p.StorageType == DB.StorageType.Integer:
+                    return (p.AsInteger() == 1)
+            except Exception:
+                pass
             try:
                 params = tb.GetParameters(c_name)
                 for p in params:
                     if p and p.StorageType == DB.StorageType.Integer:
-                        if p.AsInteger() == 1:
-                            return True
+                        return (p.AsInteger() == 1)
             except Exception:
                 pass
 
         # 2. Quét qua toàn bộ Parameters trên TitleBlock instance (case-insensitive & strip)
         try:
-            norm_candidates = set(c.strip().lower() for c in candidate_names)
             for p in tb.Parameters:
                 try:
                     p_name = p.Definition.Name.strip().lower()
                     if p_name in norm_candidates:
-                        if p.StorageType == DB.StorageType.Integer and p.AsInteger() == 1:
-                            return True
+                        if p.StorageType == DB.StorageType.Integer:
+                            return (p.AsInteger() == 1)
                 except Exception:
                     pass
         except Exception:
@@ -304,6 +310,25 @@ class AssemblyRowModel(object):
             sheet = asm_sheet_map.get(aid_val, None)
             titleblocks = sheet_tb_map.get(sheet.Id.IntegerValue, []) if sheet else []
             rows.append(cls(asm, views, sheet, titleblocks))
+
+        # Ghi log chẩn đoán tham số TitleBlock ra thư mục temp
+        try:
+            import tempfile
+            log_path = os.path.join(tempfile.gettempdir(), "assembly_manager_debug.log")
+            with codecs.open(log_path, 'w', 'utf-8') as f:
+                f.write(u"=== ASSEMBLY MANAGER AUDIT LOG ===\n")
+                for r in rows:
+                    if "203" in r.SheetNumber or "201" in r.SheetNumber or "202" in r.SheetNumber:
+                        f.write(u"\nSheet: {}, Asm: {}\n".format(r.SheetNumber, r.AssemblyName))
+                        f.write(u"TitleBlocks count: {}\n".format(len(r.titleblocks)))
+                        for tb in r.titleblocks:
+                            f.write(u"  TB Id: {}\n".format(tb.Id.IntegerValue))
+                            for p_name in ["FOR CONSTRUCTION", "FOR APPROVAL", "FOR PREPARATION"]:
+                                p = tb.LookupParameter(p_name)
+                                f.write(u"    Lookup '{}': {}\n".format(p_name, p.AsInteger() if p else 'None'))
+                        f.write(u"  IssueStatus: {}, StatusText: {}\n".format(r.IssueStatus, r.StatusText))
+        except Exception:
+            pass
 
         return rows
 
@@ -745,16 +770,13 @@ def main():
     import Autodesk.Revit.UI as UI
     from pyrevit import revit, forms
 
-    # 1. Nếu cửa sổ Modeless đang mở sẵn -> Active và Focus lên màn hình
+    # 1. Nếu cửa sổ Modeless đang mở sẵn -> Đóng cửa sổ cũ để nạp lại giao diện và dữ liệu mới nhất
     if _CACHE.active_window is not None:
         try:
-            if _CACHE.active_window.IsLoaded:
-                _CACHE.active_window.WindowState = System.Windows.WindowState.Normal
-                _CACHE.active_window.Activate()
-                _CACHE.active_window.Focus()
-                return
+            _CACHE.active_window.Close()
         except Exception:
-            _CACHE.active_window = None
+            pass
+        _CACHE.active_window = None
 
     doc = revit.doc
     if not doc:

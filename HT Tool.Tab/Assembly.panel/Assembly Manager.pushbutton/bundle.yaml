@@ -5,6 +5,3 @@ title:
 tooltip:
   en_us: Bảng điều khiển quản lý toàn bộ các Assembly trong dự án (Modeless Background Tool).
 author: "Hai To"
-engine:
-  persistent: true
-  full_frame: true
