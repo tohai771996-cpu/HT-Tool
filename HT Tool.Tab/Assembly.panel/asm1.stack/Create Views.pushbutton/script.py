@@ -49,6 +49,34 @@ def get_extension_path():
         cur = parent
     return ""
 
+def get_type_name(elem):
+    """Lấy tên Type an toàn tuyệt đối trong Revit API / IronPython.
+    Khắc phục triệt để lỗi AttributeError: Name do ElementType.Name ẩn property getter."""
+    if not elem:
+        return ""
+    try:
+        val = DB.Element.Name.__get__(elem)
+        if val:
+            return val
+    except Exception:
+        pass
+    try:
+        p = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_TYPE_NAME)
+        if p and p.AsString():
+            return p.AsString()
+    except Exception:
+        pass
+    try:
+        p = elem.get_Parameter(DB.BuiltInParameter.SYMBOL_NAME_PARAM)
+        if p and p.AsString():
+            return p.AsString()
+    except Exception:
+        pass
+    try:
+        return elem.Name
+    except Exception:
+        return ""
+
 selection = revit.get_selection()
 assemblies = [el for el in selection if isinstance(el, DB.AssemblyInstance)]
 

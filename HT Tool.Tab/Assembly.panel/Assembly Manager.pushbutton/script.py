@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 __title__ = "Assembly Manager"
 __doc__ = """Bảng điều khiển quản lý toàn bộ các Assembly trong dự án.
-Theo dõi tiến độ tạo View/Sheet, đánh số hiệu hàng loạt và tương tác trực tiếp với Revit Model."""
+Theo dõi tiến độ tạo View/Sheet, giai đoạn phát hành (IFC, IFA, PREP), đánh số hiệu hàng loạt và tương tác trực tiếp với Revit Model."""
 
 from pyrevit import revit, DB, UI, forms, script
 from System.Collections.Generic import List
@@ -29,6 +29,7 @@ try:
             forms.WPFWindow.apply_contrast_foregrounds = _safe_contrast
 except Exception:
     pass
+
 doc = revit.doc
 uidoc = revit.uidoc
 
@@ -100,12 +101,118 @@ def set_type_name(elem, target_name):
             if counter > 99:
                 return cur
 
+# --- Title Block Issue Status Helpers (IFC, IFA, PREPARATION) ---
+PARAM_NAMES_IFA = ["FOR APPROVAL", "FOR_APPROVAL", "APPROVAL", "IFA", "ISSUE FOR APPROVAL"]
+PARAM_NAMES_IFC = ["FOR CONSTRUCTION", "FOR_CONSTRUCTION", "CONSTRUCTION", "IFC", "ISSUE FOR CONSTRUCTION"]
+PARAM_NAMES_PREP = ["FOR PREPARATION", "FOR_PREPARATION", "PREPARATION", "PREOARATION", "ISSUE FOR PREPARATION"]
+
+def check_titleblock_flag(tb, candidate_names):
+    """Kiểm tra cờ Yes/No trên TitleBlock theo danh sách tên ứng viên."""
+    if not tb:
+        return False
+        
+    # 1. Thử GetParameters cho từng candidate name
+    for c_name in candidate_names:
+        try:
+            params = tb.GetParameters(c_name)
+            for p in params:
+                if p and p.StorageType == DB.StorageType.Integer:
+                    if p.AsInteger() == 1:
+                        return True
+        except Exception:
+            pass
+
+    # 2. Quét qua toàn bộ Parameters của tb để so khớp không phân biệt hoa thường
+    try:
+        norm_candidates = set(c.strip().lower() for c in candidate_names)
+        for p in tb.Parameters:
+            try:
+                p_name = p.Definition.Name.strip().lower()
+                if p_name in norm_candidates:
+                    if p.StorageType == DB.StorageType.Integer and p.AsInteger() == 1:
+                        return True
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    # 3. Fallback sang Type của TitleBlock nếu Instance không có
+    try:
+        tb_type = tb.Document.GetElement(tb.GetTypeId())
+        if tb_type and tb_type.Id != tb.Id:
+            for c_name in candidate_names:
+                p = tb_type.LookupParameter(c_name)
+                if p and p.StorageType == DB.StorageType.Integer and p.AsInteger() == 1:
+                    return True
+    except Exception:
+        pass
+
+    return False
+
+def set_titleblock_flag(tb, candidate_names, target_val):
+    """Gán giá trị Yes/No (0 hoặc 1) cho tham số trên TitleBlock."""
+    if not tb:
+        return False
+    int_val = 1 if target_val else 0
+    
+    # 1. Thử GetParameters
+    for c_name in candidate_names:
+        try:
+            params = tb.GetParameters(c_name)
+            for p in params:
+                if p and not p.IsReadOnly and p.StorageType == DB.StorageType.Integer:
+                    p.Set(int_val)
+                    return True
+        except Exception:
+            pass
+
+    # 2. Quét Parameters không phân biệt hoa thường
+    try:
+        norm_candidates = set(c.strip().lower() for c in candidate_names)
+        for p in tb.Parameters:
+            try:
+                p_name = p.Definition.Name.strip().lower()
+                if p_name in norm_candidates:
+                    if not p.IsReadOnly and p.StorageType == DB.StorageType.Integer:
+                        p.Set(int_val)
+                        return True
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    return False
+
+def get_sheet_issue_status(titleblocks):
+    """Xác định trạng thái phát hành (IFA, IFC, PREPARATION) từ Title Block trên Sheet."""
+    if not titleblocks:
+        return u"—"
+        
+    found_flags = []
+    for tb in titleblocks:
+        is_ifc = check_titleblock_flag(tb, PARAM_NAMES_IFC)
+        is_ifa = check_titleblock_flag(tb, PARAM_NAMES_IFA)
+        is_prep = check_titleblock_flag(tb, PARAM_NAMES_PREP)
+        
+        if is_ifc and "IFC" not in found_flags:
+            found_flags.append("IFC")
+        if is_ifa and "IFA" not in found_flags:
+            found_flags.append("IFA")
+        if is_prep and "PREPARATION" not in found_flags:
+            found_flags.append("PREPARATION")
+            
+    if not found_flags:
+        return u"Chưa phân loại"
+        
+    return ", ".join(found_flags)
+
 # --- Data Model for Assembly Item ---
 class AssemblyRowModel(object):
-    def __init__(self, asm, asm_views, asm_sheet):
+    def __init__(self, asm, asm_views, asm_sheet, titleblocks=None):
         self.asm = asm
         self.IsChecked = True
         self.ElementId = asm.Id
+        self.titleblocks = titleblocks or []
         
         # Name
         asm_type = doc.GetElement(asm.GetTypeId())
@@ -147,6 +254,20 @@ class AssemblyRowModel(object):
             else:
                 self.StatusText = u"Chưa có View"
 
+        self.update_issue_status()
+
+    def update_issue_status(self):
+        if self.HasSheet:
+            self.IssueStatus = get_sheet_issue_status(self.titleblocks)
+            self.IsIFC = ("IFC" in self.IssueStatus)
+            self.IsIFA = ("IFA" in self.IssueStatus)
+            self.IsPREP = ("PREPARATION" in self.IssueStatus)
+        else:
+            self.IssueStatus = u"—"
+            self.IsIFC = False
+            self.IsIFA = False
+            self.IsPREP = False
+
 # --- WPF Dashboard Window ---
 class AssemblyManagerWindow(forms.WPFWindow):
     def __init__(self, xaml_str, all_rows):
@@ -164,6 +285,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.btnDeselectAll.Click += self.on_deselect_all
         self.btnRefresh.Click += self.on_refresh
         self.btnRenumber.Click += self.on_renumber
+        self.btnSetIssue.Click += self.on_batch_set_issue
         self.btnSelectInRevit.Click += self.on_select_in_revit
         self.btnOpenSheet.Click += self.on_open_sheet
         self.btnClose.Click += self.on_close
@@ -172,10 +294,16 @@ class AssemblyManagerWindow(forms.WPFWindow):
         total = len(self.all_rows)
         has_sheet = sum(1 for r in self.all_rows if r.HasSheet)
         no_sheet = total - has_sheet
+        count_ifc = sum(1 for r in self.all_rows if r.IsIFC)
+        count_ifa = sum(1 for r in self.all_rows if r.IsIFA)
+        count_prep = sum(1 for r in self.all_rows if r.IsPREP)
         
         self.lblKpiTotal.Text = str(total)
         self.lblKpiHasSheet.Text = str(has_sheet)
         self.lblKpiNoSheet.Text = str(no_sheet)
+        self.lblKpiIFC.Text = str(count_ifc)
+        self.lblKpiIFA.Text = str(count_ifa)
+        self.lblKpiPrep.Text = str(count_prep)
 
     def on_filter_changed(self, sender, args):
         search_query = self.txtSearch.Text.strip().lower()
@@ -188,18 +316,35 @@ class AssemblyManagerWindow(forms.WPFWindow):
                 search_query in r.AssemblyName.lower() or
                 search_query in r.SheetNumber.lower() or
                 search_query in r.SheetName.lower() or
-                search_query in r.LevelName.lower()
+                search_query in r.LevelName.lower() or
+                search_query in r.IssueStatus.lower()
             ) if search_query else True
             
             if not matches_search:
                 continue
                 
             # Check status filter
-            if filter_mode == 1: # Chua co Sheet
-                if r.HasSheet: continue
-            elif filter_mode == 2: # Da co Sheet
+            # 0: Tất cả Assembly
+            # 1: ⚡ Giai đoạn: IFC (Thi công)
+            # 2: 📝 Giai đoạn: IFA (Trình duyệt)
+            # 3: 📋 Giai đoạn: PREPARATION
+            # 4: ⚪ Chưa tick giai đoạn
+            # 5: ✅ Đã có Sheet
+            # 6: ⚠️ Chưa có Sheet
+            # 7: ❌ Chưa tạo View nào
+            if filter_mode == 1:
+                if not r.IsIFC: continue
+            elif filter_mode == 2:
+                if not r.IsIFA: continue
+            elif filter_mode == 3:
+                if not r.IsPREP: continue
+            elif filter_mode == 4:
+                if not r.HasSheet or r.IsIFC or r.IsIFA or r.IsPREP: continue
+            elif filter_mode == 5:
                 if not r.HasSheet: continue
-            elif filter_mode == 3: # Chua tao View
+            elif filter_mode == 6:
+                if r.HasSheet: continue
+            elif filter_mode == 7:
                 if r.ViewCount > 0: continue
                 
             filtered.append(r)
@@ -253,6 +398,55 @@ class AssemblyManagerWindow(forms.WPFWindow):
                                 
         self.lvAssemblies.Items.Refresh()
         forms.alert(u"Đã đổi tên thành công cho {} Assembly!".format(len(checked)), title=u"Thành công")
+
+    def on_batch_set_issue(self, sender, args):
+        checked = [r for r in self.displayed_rows if r.IsChecked and r.HasSheet]
+        if not checked:
+            forms.alert(u"Vui lòng chọn ít nhất 1 Assembly đã có Sheet để gán giai đoạn Title Block.", title=u"Thông báo")
+            return
+            
+        selected_item = self.cboBatchIssue.SelectedItem
+        if not selected_item:
+            return
+            
+        issue_choice = getattr(selected_item, "Content", str(selected_item))
+        if "IFC" in issue_choice:
+            target_issue = "IFC"
+        elif "IFA" in issue_choice:
+            target_issue = "IFA"
+        elif "PREP" in issue_choice.upper():
+            target_issue = "PREPARATION"
+        else:
+            target_issue = "IFC"
+            
+        confirm = forms.alert(
+            u"Bạn có muốn gán giai đoạn '{}' cho {} bản vẽ Assembly được chọn?\n(Cờ tương ứng trên Title Block sẽ được tick và các cờ khác được bỏ tick)".format(
+                target_issue, len(checked)
+            ),
+            title=u"Xác nhận gán Title Block",
+            yes=True, no=True
+        )
+        if not confirm:
+            return
+            
+        updated_count = 0
+        with revit.Transaction("Batch Set TitleBlock Issue Status"):
+            for r in checked:
+                for tb in r.titleblocks:
+                    set_titleblock_flag(tb, PARAM_NAMES_IFC, target_issue == "IFC")
+                    set_titleblock_flag(tb, PARAM_NAMES_IFA, target_issue == "IFA")
+                    set_titleblock_flag(tb, PARAM_NAMES_PREP, target_issue == "PREPARATION")
+                    updated_count += 1
+                r.update_issue_status()
+                
+        self.update_kpi()
+        self.lvAssemblies.Items.Refresh()
+        forms.alert(
+            u"Đã gán thành công giai đoạn '{}' cho {} bản vẽ Assembly (tổng {} Title Block)!".format(
+                target_issue, len(checked), updated_count
+            ),
+            title=u"Thành công"
+        )
 
     def on_select_in_revit(self, sender, args):
         checked = [r for r in self.displayed_rows if r.IsChecked]
@@ -313,13 +507,28 @@ def main():
         except Exception:
             pass
 
+    # Collect all titleblocks in the document and map to sheet OwnerViewId
+    all_titleblocks = DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().ToElements()
+    sheet_tb_map = {}
+    for tb in all_titleblocks:
+        try:
+            s_id = tb.OwnerViewId
+            if s_id and s_id != DB.ElementId.InvalidElementId:
+                s_val = s_id.IntegerValue
+                if s_val not in sheet_tb_map:
+                    sheet_tb_map[s_val] = []
+                sheet_tb_map[s_val].append(tb)
+        except Exception:
+            pass
+
     # Build row models
     rows = []
     for asm in sorted(assemblies, key=lambda x: get_type_name(doc.GetElement(x.GetTypeId())) or (x.Name if hasattr(x, 'Name') else '')):
         aid_val = asm.Id.IntegerValue
         views = asm_views_map.get(aid_val, [])
         sheet = asm_sheet_map.get(aid_val, None)
-        rows.append(AssemblyRowModel(asm, views, sheet))
+        titleblocks = sheet_tb_map.get(sheet.Id.IntegerValue, []) if sheet else []
+        rows.append(AssemblyRowModel(asm, views, sheet, titleblocks))
 
     ext_path = get_extension_path()
     ui_path = os.path.join(os.path.dirname(__file__), "ui.xaml")
