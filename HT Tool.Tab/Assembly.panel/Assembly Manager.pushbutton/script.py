@@ -725,39 +725,61 @@ class AssemblyManagerWindow(forms.WPFWindow):
     def on_listview_double_click(self, sender, args):
         if not self.lvAssemblies.SelectedItem:
             return
-        self.on_open_sheet(sender, args)
+        row = self.lvAssemblies.SelectedItem
+        if not row.sheet:
+            from pyrevit import forms
+            forms.alert(u"Assembly '{}' hiện chưa có Sheet bản vẽ.".format(row.AssemblyName), title=u"Thông báo")
+            return
+        self._open_sheets_in_revit([row.sheet.Id])
 
     def on_open_sheet(self, sender, args):
         from pyrevit import forms
-        target_row = self.lvAssemblies.SelectedItem
-        if target_row and not target_row.sheet:
-            target_row = None
+        # 1. Ưu tiên lấy tất cả các hàng được tích checkbox có Sheet
+        checked_with_sheet = [r for r in self.displayed_rows if r.IsChecked and r.sheet]
+        
+        target_sheet_ids = []
+        if checked_with_sheet:
+            if len(checked_with_sheet) > 10:
+                confirm = forms.alert(
+                    u"Bạn đang chọn mở {} Sheet cùng lúc trong Revit.\nViệc mở quá nhiều tab có thể làm chậm Revit. Bạn có muốn tiếp tục?".format(len(checked_with_sheet)),
+                    title=u"Xác nhận mở nhiều Sheet",
+                    yes=True, no=True
+                )
+                if not confirm:
+                    return
+            target_sheet_ids = [r.sheet.Id for r in checked_with_sheet]
+        else:
+            # 2. Nếu không tích chọn checkbox nào -> lấy hàng đang được click chọn trong bảng
+            sel = self.lvAssemblies.SelectedItem
+            if sel and sel.sheet:
+                target_sheet_ids = [sel.sheet.Id]
 
-        if not target_row:
-            checked_with_sheet = [r for r in self.displayed_rows if r.IsChecked and r.sheet]
-            if checked_with_sheet:
-                target_row = checked_with_sheet[0]
-
-        if not target_row:
+        if not target_sheet_ids:
             checked_any = [r for r in self.displayed_rows if r.IsChecked]
             if checked_any:
                 forms.alert(u"Các Assembly được chọn hiện chưa có Sheet bản vẽ nào được tạo.", title=u"Thông báo")
             else:
-                forms.alert(u"Vui lòng nhấp chọn hoặc tích chọn 1 hàng có Sheet để mở bản vẽ.", title=u"Thông báo")
+                forms.alert(u"Vui lòng tích chọn hoặc nhấp chọn ít nhất 1 Assembly có Sheet để mở bản vẽ.", title=u"Thông báo")
             return
 
-        sheet_id = target_row.sheet.Id
+        self._open_sheets_in_revit(target_sheet_ids)
 
+    def _open_sheets_in_revit(self, sheet_ids):
         def do_open(uiapp):
             import Autodesk.Revit.DB as DB
             uidoc = uiapp.ActiveUIDocument
             if not uidoc: return
             doc = uidoc.Document
-            sh = doc.GetElement(sheet_id)
-            if sh and isinstance(sh, DB.ViewSheet):
-                uidoc.ActiveView = sh
+            # Mở theo thứ tự đảo ngược để Sheet đầu tiên trong danh sách trở thành Active Tab trên cùng
+            for s_id in reversed(sheet_ids):
+                try:
+                    sh = doc.GetElement(s_id)
+                    if sh and isinstance(sh, DB.ViewSheet):
+                        uidoc.ActiveView = sh
+                except Exception:
+                    pass
 
-        self.run_in_revit(do_open, "Open Sheet")
+        self.run_in_revit(do_open, "Open Sheets")
 
     def on_close(self, sender, args):
         self.Close()
