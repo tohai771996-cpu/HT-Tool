@@ -431,6 +431,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.btnSetIssue.Click += self.on_batch_set_issue
         self.btnSelectInRevit.Click += self.on_select_in_revit
         self.btnOpenSheet.Click += self.on_open_sheet
+        self.btnCreatePrintSet.Click += self.on_create_print_set
         self.lvAssemblies.MouseDoubleClick += self.on_listview_double_click
         self.btnClose.Click += self.on_close
         self.Closed += self.on_window_closed
@@ -780,6 +781,129 @@ class AssemblyManagerWindow(forms.WPFWindow):
                     pass
 
         self.run_in_revit(do_open, "Open Sheets")
+
+    def on_create_print_set(self, sender, args):
+        from pyrevit import forms
+        import datetime
+
+        # 1. Thu thập các sheet được tích chọn
+        checked_with_sheet = [r for r in self.displayed_rows if r.IsChecked and r.sheet]
+        if not checked_with_sheet:
+            sel = self.lvAssemblies.SelectedItem
+            if sel and sel.sheet:
+                checked_with_sheet = [sel]
+
+        if not checked_with_sheet:
+            checked_any = [r for r in self.displayed_rows if r.IsChecked]
+            if checked_any:
+                forms.alert(u"Các Assembly được chọn hiện chưa có Sheet bản vẽ nào được tạo.", title=u"Thông báo")
+            else:
+                forms.alert(u"Vui lòng tích chọn ít nhất 1 Assembly đã có Sheet để tạo Set In.", title=u"Thông báo")
+            return
+
+        # 2. Tự động xác định giai đoạn (Issue stage) để gợi ý tên Set In
+        stages = set(r.IssueStatus for r in checked_with_sheet if r.IssueStatus and r.IssueStatus != u"—" and r.IssueStatus != u"Chưa tick")
+        if len(stages) == 1:
+            stage_str = list(stages)[0]
+        elif "IFC" in stages:
+            stage_str = "IFC"
+        elif "IFA" in stages:
+            stage_str = "IFA"
+        elif "PREPARATION" in stages:
+            stage_str = "PREP"
+        else:
+            stage_str = "SHEETS"
+
+        today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+        default_name = "HT_{}_{}".format(stage_str, today_str)
+
+        # 3. Hộp thoại hỏi tên Set In
+        set_name = forms.ask_for_string(
+            prompt=u"Nhập tên Set In cho {} bản vẽ được chọn\n(Dùng cho lệnh Print Ctrl+P hoặc Export PDF / DWG):".format(len(checked_with_sheet)),
+            default=default_name,
+            title=u"Tạo Set In (Sheet Set)"
+        )
+        if not set_name or not set_name.strip():
+            return
+
+        set_name = self.sanitize_name(set_name.strip())
+        sheet_ids = [r.sheet.Id for r in checked_with_sheet]
+        win_self = self
+
+        def do_create_set(uiapp):
+            import Autodesk.Revit.DB as DB
+            from pyrevit import forms
+            uidoc = uiapp.ActiveUIDocument
+            if not uidoc: return
+            doc = uidoc.Document
+
+            # Kiểm tra xem tên Set In đã tồn tại trong dự án chưa
+            all_sets = DB.FilteredElementCollector(doc).OfClass(DB.ViewSheetSet).ToElements()
+            existing_set = None
+            for s in all_sets:
+                try:
+                    s_name = DB.Element.Name.__get__(s) if hasattr(DB.Element, "Name") else s.Name
+                except Exception:
+                    s_name = getattr(s, "Name", "")
+                if s_name and s_name.strip().lower() == set_name.lower():
+                    existing_set = s
+                    break
+
+            # Nếu trùng tên -> Hỏi xác nhận ghi đè
+            if existing_set is not None:
+                confirm = forms.alert(
+                    u"Set In có tên '{}' đã tồn tại trong dự án Revit.\nBạn có muốn GHI ĐÈ (Overwrite) danh sách {} bản vẽ mới này vào Set không?".format(
+                        set_name, len(sheet_ids)
+                    ),
+                    title=u"Xác nhận ghi đè Set In",
+                    yes=True, no=True
+                )
+                if not confirm:
+                    return
+
+            t = DB.Transaction(doc, "Create ViewSheetSet: " + set_name)
+            try:
+                t.Start()
+                # Xóa set cũ nếu ghi đè
+                if existing_set is not None:
+                    try:
+                        doc.Delete(existing_set.Id)
+                        doc.Regenerate()
+                    except Exception:
+                        pass
+
+                # Khởi tạo ViewSet chứa các Sheet được chọn
+                v_set = DB.ViewSet()
+                for sid in sheet_ids:
+                    sh = doc.GetElement(sid)
+                    if sh and isinstance(sh, DB.ViewSheet):
+                        v_set.Insert(sh)
+
+                print_mgr = doc.PrintManager
+                v_setting = print_mgr.ViewSheetSetting
+                v_setting.CurrentViewSheetSet.Views = v_set
+                v_setting.SaveAs(set_name)
+
+                doc.Regenerate()
+                t.Commit()
+            except Exception as ex:
+                if t.HasStarted() and not t.HasEnded():
+                    t.RollBack()
+                raise ex
+
+            win_self.safe_ui_invoke(lambda: win_self.post_set_created(set_name, len(sheet_ids)))
+
+        self.run_in_revit(do_create_set, "Create ViewSheetSet")
+
+    def post_set_created(self, set_name, count):
+        from pyrevit import forms
+        forms.alert(
+            u"Đã tạo thành công Set In '{}' chứa {} bản vẽ trong dự án Revit!\n\n"
+            u"👉 Bạn có thể nhấn Ctrl + P (Print) hoặc Export PDF/DWG, chọn mục 'Selected views/sheets' để in/xuất ngay.".format(
+                set_name, count
+            ),
+            title=u"Thành công"
+        )
 
     def on_close(self, sender, args):
         self.Close()
