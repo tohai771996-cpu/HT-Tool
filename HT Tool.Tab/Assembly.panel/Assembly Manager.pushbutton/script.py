@@ -262,6 +262,66 @@ class AssemblyRowModel(object):
         return u"Chưa tick"
 
     @classmethod
+    def get_sheet_current_revision(cls, sheet, titleblocks=None):
+        """Lấy ký hiệu Current Revision của Sheet theo Revit API chuẩn và parameters."""
+        import Autodesk.Revit.DB as DB
+        if not sheet:
+            return u"—"
+
+        # 1. Thử lấy qua BuiltInParameter SHEET_CURRENT_REVISION trên ViewSheet
+        try:
+            p = sheet.get_Parameter(DB.BuiltInParameter.SHEET_CURRENT_REVISION)
+            if p:
+                val = p.AsString()
+                if val and val.strip():
+                    return val.strip()
+        except Exception:
+            pass
+
+        # 2. Thử lấy qua sheet.GetCurrentRevision() & GetRevisionNumberOnSheet
+        try:
+            if hasattr(sheet, "GetCurrentRevision"):
+                rev_id = sheet.GetCurrentRevision()
+                if rev_id and rev_id != DB.ElementId.InvalidElementId:
+                    rev_num = sheet.GetRevisionNumberOnSheet(rev_id)
+                    if rev_num and rev_num.strip():
+                        return rev_num.strip()
+                    rev_elem = sheet.Document.GetElement(rev_id)
+                    if rev_elem:
+                        r_num = getattr(rev_elem, "RevisionNumber", "")
+                        if r_num and r_num.strip():
+                            return r_num.strip()
+        except Exception:
+            pass
+
+        # 3. LookupParameter trên Sheet ("Current Revision", "Revision", "REV")
+        candidates = ["Current Revision", "Revision", "REV", "Rev", "Phiên bản"]
+        for c in candidates:
+            try:
+                p = sheet.LookupParameter(c)
+                if p:
+                    val = p.AsString()
+                    if val and val.strip():
+                        return val.strip()
+            except Exception:
+                pass
+
+        # 4. Quét trên TitleBlock instance nếu có
+        if titleblocks:
+            for tb in titleblocks:
+                for c in candidates:
+                    try:
+                        p = tb.LookupParameter(c)
+                        if p:
+                            val = p.AsString()
+                            if val and val.strip():
+                                return val.strip()
+                    except Exception:
+                        pass
+
+        return u"—"
+
+    @classmethod
     def collect_assembly_rows(cls, doc):
         """Thu thập toàn bộ Assembly, View, Sheet và TitleBlock trong Document."""
         import Autodesk.Revit.DB as DB
@@ -370,15 +430,18 @@ class AssemblyRowModel(object):
             self.SheetNumber = asm_sheet.SheetNumber
             self.SheetName = asm_sheet.Name
             self.HasSheet = True
+            self.CurrentRevision = self.get_sheet_current_revision(asm_sheet, self.titleblocks)
         else:
             self.SheetNumber = u"(Chưa có)"
             self.SheetName = u"—"
             self.HasSheet = False
+            self.CurrentRevision = u"—"
 
         self.update_issue_status()
 
     def update_issue_status(self):
         if self.HasSheet:
+            self.CurrentRevision = self.get_sheet_current_revision(self.sheet, self.titleblocks)
             self.IssueStatus = self.get_sheet_issue_status(self.titleblocks)
             self.IsIFC = (self.IssueStatus == "IFC")
             self.IsIFA = (self.IssueStatus == "IFA")
@@ -388,6 +451,7 @@ class AssemblyRowModel(object):
             else:
                 self.StatusText = u"Đã có Sheet (Chưa tick)"
         else:
+            self.CurrentRevision = u"—"
             self.IssueStatus = u"—"
             self.IsIFC = False
             self.IsIFA = False
@@ -551,7 +615,8 @@ class AssemblyManagerWindow(forms.WPFWindow):
                 search_query in r.SheetNumber.lower() or
                 search_query in r.SheetName.lower() or
                 search_query in r.LevelName.lower() or
-                search_query in r.IssueStatus.lower()
+                search_query in r.IssueStatus.lower() or
+                search_query in getattr(r, 'CurrentRevision', '').lower()
             ) if search_query else True
             
             if not matches_search:
