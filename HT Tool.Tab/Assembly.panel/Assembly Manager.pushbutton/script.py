@@ -466,6 +466,7 @@ class AssemblyRowModel(object):
                         
         # Views & Sheet
         self.ViewCount = len(asm_views)
+        self.views = list(asm_views) if asm_views else []
         self.sheet = asm_sheet
         if asm_sheet:
             self.SheetNumber = asm_sheet.SheetNumber
@@ -737,10 +738,26 @@ class AssemblyManagerWindow(forms.WPFWindow):
             start_num = int(self.txtRenumberStart.Text.strip())
         except Exception:
             start_num = 1
-            
+
+        sync_sheet = bool(self.chkRenumberSheet.IsChecked) if hasattr(self, "chkRenumberSheet") else True
+        sync_views = bool(self.chkRenumberViews.IsChecked) if hasattr(self, "chkRenumberViews") else True
+
+        msg_lines = [
+            u"Bạn có chắc chắn muốn đổi tên hàng loạt cho {} Assembly được chọn theo tiền tố '{}' (bắt đầu từ {})?".format(
+                len(checked), prefix, start_num
+            )
+        ]
+        opts = []
+        if sync_sheet:
+            opts.append(u"• Đồng bộ đổi Sheet Number theo tên Assembly mới")
+        if sync_views:
+            opts.append(u"• Đồng bộ đổi tên các View con bên trong Assembly")
+        if opts:
+            msg_lines.append(u"\nTùy chọn kèm theo:\n" + "\n".join(opts))
+
         confirm = forms.alert(
-            u"Bạn có chắc chắn muốn đổi tên hàng loạt cho {} Assembly được chọn theo tiền tố '{}'?".format(len(checked), prefix),
-            title=u"Xác nhận đổi tên",
+            "\n".join(msg_lines),
+            title=u"Xác nhận đổi tên hàng loạt",
             yes=True, no=True
         )
         if not confirm:
@@ -749,7 +766,14 @@ class AssemblyManagerWindow(forms.WPFWindow):
         plan = []
         for i, r in enumerate(checked):
             new_name = self.sanitize_name("{}{:02d}".format(prefix, start_num + i))
-            plan.append((r, r.asm.Id, new_name))
+            plan.append({
+                "row": r,
+                "asm_id": r.asm.Id,
+                "sheet_id": r.sheet.Id if (r.sheet and sync_sheet) else None,
+                "old_asm_name": r.AssemblyName,
+                "new_asm_name": new_name,
+                "views": list(r.views) if (sync_views and hasattr(r, "views")) else []
+            })
 
         win_self = self
         def do_renumber(uiapp):
@@ -758,24 +782,113 @@ class AssemblyManagerWindow(forms.WPFWindow):
             if not uidoc: return
             doc = uidoc.Document
             
-            t = DB.Transaction(doc, "Renumber Assemblies")
+            t = DB.Transaction(doc, "Renumber Assemblies, Sheets and Views")
             try:
                 t.Start()
-                for r, asm_id, new_name in plan:
-                    asm = doc.GetElement(asm_id)
+                # Giai đoạn 1: Đổi tên tạm thời (Tránh đụng độ SheetNumber hoặc AssemblyType trong cùng batch)
+                for i, item in enumerate(plan):
+                    temp_tag = "_HTTMP_{}_".format(i)
+                    # Temp AssemblyType
+                    asm = doc.GetElement(item["asm_id"])
                     if asm:
-                        # 1. Đổi tên AssemblyType
+                        asm_type = doc.GetElement(asm.GetTypeId())
+                        if asm_type:
+                            try:
+                                cur_tname = item["row"].get_type_name(asm_type)
+                                item["row"].set_type_name(asm_type, cur_tname + temp_tag)
+                            except Exception:
+                                pass
+                    # Temp SheetNumber
+                    if item["sheet_id"]:
+                        sh = doc.GetElement(item["sheet_id"])
+                        if sh and isinstance(sh, DB.ViewSheet):
+                            try:
+                                sh.SheetNumber = sh.SheetNumber + temp_tag
+                            except Exception:
+                                pass
+
+                # Giai đoạn 2: Đổi tên chính thức
+                updated_asm_count = 0
+                updated_sheet_count = 0
+                updated_view_count = 0
+
+                for item in plan:
+                    r = item["row"]
+                    old_name = item["old_asm_name"]
+                    new_name = item["new_asm_name"]
+
+                    # 1. Đổi tên AssemblyType & Mark
+                    asm = doc.GetElement(item["asm_id"])
+                    if asm:
                         asm_type = doc.GetElement(asm.GetTypeId())
                         if asm_type:
                             final_name = r.set_type_name(asm_type, new_name)
                             r.AssemblyName = final_name
-                        # 2. Cập nhật đồng bộ tham số Mark trên Assembly Instance
+                            updated_asm_count += 1
                         try:
                             p_mark = asm.get_Parameter(DB.BuiltInParameter.ALL_MODEL_MARK)
                             if p_mark and not p_mark.IsReadOnly:
                                 p_mark.Set(new_name)
                         except Exception:
                             pass
+
+                    # 2. Đổi Sheet Number & Sheet Name
+                    if item["sheet_id"]:
+                        sh = doc.GetElement(item["sheet_id"])
+                        if sh and isinstance(sh, DB.ViewSheet):
+                            clean_snum = sh.SheetNumber
+                            if "_HTTMP_" in clean_snum:
+                                clean_snum = clean_snum.split("_HTTMP_")[0]
+
+                            if old_name in clean_snum:
+                                target_snum = clean_snum.replace(old_name, new_name)
+                            else:
+                                target_snum = new_name
+
+                            final_snum = target_snum
+                            scnt = 1
+                            while True:
+                                try:
+                                    sh.SheetNumber = final_snum
+                                    updated_sheet_count += 1
+                                    break
+                                except Exception:
+                                    final_snum = "{}_{}".format(target_snum, scnt)
+                                    scnt += 1
+                                    if scnt > 50:
+                                        break
+                            r.SheetNumber = sh.SheetNumber
+
+                            try:
+                                if old_name in sh.Name:
+                                    sh.Name = sh.Name.replace(old_name, new_name)
+                                    r.SheetName = sh.Name
+                            except Exception:
+                                pass
+
+                    # 3. Đổi tên các View con bên trong Assembly
+                    for v_elem in item["views"]:
+                        try:
+                            v = doc.GetElement(v_elem.Id)
+                            if v and not isinstance(v, DB.ViewSheet):
+                                v_name = v.Name
+                                if old_name in v_name:
+                                    target_vname = v_name.replace(old_name, new_name)
+                                    final_vname = target_vname
+                                    vcnt = 1
+                                    while True:
+                                        try:
+                                            v.Name = final_vname
+                                            updated_view_count += 1
+                                            break
+                                        except Exception:
+                                            final_vname = "{}_{}".format(target_vname, vcnt)
+                                            vcnt += 1
+                                            if vcnt > 50:
+                                                break
+                        except Exception:
+                            pass
+
                 doc.Regenerate()
                 t.Commit()
                 uidoc.RefreshActiveView()
@@ -784,14 +897,22 @@ class AssemblyManagerWindow(forms.WPFWindow):
                     t.RollBack()
                 raise ex
 
-            win_self.safe_ui_invoke(lambda: win_self.post_renumber_done(len(plan)))
+            win_self.safe_ui_invoke(lambda: win_self.post_renumber_done(updated_asm_count, updated_sheet_count, updated_view_count))
 
-        self.run_in_revit(do_renumber, "Renumber Assemblies")
+        self.run_in_revit(do_renumber, "Renumber Assemblies, Sheets and Views")
 
-    def post_renumber_done(self, count):
+    def post_renumber_done(self, asm_count, sheet_count, view_count):
         from pyrevit import forms
         self.lvAssemblies.Items.Refresh()
-        forms.alert(u"Đã đổi tên thành công cho {} Assembly!".format(count), title=u"Thành công")
+        msg = u"Đã đổi tên thành công cho {} Assembly!".format(asm_count)
+        details = []
+        if sheet_count > 0:
+            details.append(u"• Đồng bộ {} Sheet Number".format(sheet_count))
+        if view_count > 0:
+            details.append(u"• Đồng bộ {} Tên View con".format(view_count))
+        if details:
+            msg += u"\n\nChi tiết:\n" + "\n".join(details)
+        forms.alert(msg, title=u"Thành công")
 
     def on_batch_set_issue(self, sender, args):
         from pyrevit import forms

@@ -228,7 +228,9 @@
                         <TextBox x:Name="txtRenumberPrefix" Text="PW-" Width="55" Height="26" VerticalContentAlignment="Center" FontSize="11" Margin="0,0,6,0"/>
                         <TextBlock Text="Bắt đầu:" FontSize="11" Foreground="#64748B" VerticalAlignment="Center" Margin="0,0,4,0"/>
                         <TextBox x:Name="txtRenumberStart" Text="1" Width="35" Height="26" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" FontSize="11" Margin="0,0,8,0"/>
-                        <Button x:Name="btnRenumber" Content="Đổi tên" Width="75" Height="26" FontSize="11"
+                        <CheckBox x:Name="chkRenumberSheet" Content="Đổi Sheet" IsChecked="True" FontSize="10" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="Đồng bộ đổi luôn Sheet Number theo tên Assembly mới"/>
+                        <CheckBox x:Name="chkRenumberViews" Content="Đổi Views" IsChecked="True" FontSize="10" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="Đồng bộ đổi tên các View con bên trong Assembly theo tên mới"/>
+                        <Button x:Name="btnRenumber" Content="Đổi tên" Width="70" Height="26" FontSize="11"
                                 Background="#F1F5F9" Foreground="#0F172A" BorderBrush="#94A3B8" FontWeight="SemiBold"/>
                     </StackPanel>
 
