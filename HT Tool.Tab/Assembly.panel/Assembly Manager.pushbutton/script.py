@@ -436,6 +436,22 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.btnClose.Click += self.on_close
         self.Closed += self.on_window_closed
 
+        # CheckBox Routed Events on ListView
+        try:
+            import System.Windows as Windows
+            import System.Windows.Controls.Primitives as Primitives
+            cb_handler = Windows.RoutedEventHandler(self.on_checkbox_changed)
+            self.lvAssemblies.AddHandler(Primitives.ToggleButton.CheckedEvent, cb_handler)
+            self.lvAssemblies.AddHandler(Primitives.ToggleButton.UncheckedEvent, cb_handler)
+        except Exception:
+            pass
+
+        # Spacebar toggles selection on highlighted items
+        try:
+            self.lvAssemblies.KeyDown += self.on_listview_keydown
+        except Exception:
+            pass
+
     def on_window_closed(self, sender, args):
         try:
             import sys
@@ -467,6 +483,47 @@ class AssemblyManagerWindow(forms.WPFWindow):
             from pyrevit import revit
             action_func(revit.uiapp)
 
+    def on_checkbox_changed(self, sender, args):
+        try:
+            cb = getattr(args, 'Source', None)
+            if cb and hasattr(cb, 'DataContext') and hasattr(cb, 'IsChecked'):
+                row = cb.DataContext
+                if row and hasattr(row, 'IsChecked'):
+                    row.IsChecked = bool(cb.IsChecked)
+        except Exception:
+            pass
+        self.update_checked_count()
+
+    def on_listview_keydown(self, sender, args):
+        try:
+            import System.Windows.Input as Input
+            if args.Key == Input.Key.Space:
+                sel_items = list(self.lvAssemblies.SelectedItems)
+                if sel_items:
+                    first_state = getattr(sel_items[0], "IsChecked", False)
+                    new_state = not first_state
+                    for item in sel_items:
+                        item.IsChecked = new_state
+                    self.lvAssemblies.Items.Refresh()
+                    self.update_checked_count()
+                    args.Handled = True
+        except Exception:
+            pass
+
+    def update_checked_count(self):
+        try:
+            total_checked = sum(1 for r in self.all_rows if getattr(r, 'IsChecked', False))
+            disp_checked = sum(1 for r in self.displayed_rows if getattr(r, 'IsChecked', False))
+            disp_total = len(self.displayed_rows)
+
+            if hasattr(self, 'lblKpiChecked') and self.lblKpiChecked:
+                self.lblKpiChecked.Text = str(total_checked)
+
+            if hasattr(self, 'lblSelectedCount') and self.lblSelectedCount:
+                self.lblSelectedCount.Text = "{} / {}".format(disp_checked, disp_total)
+        except Exception:
+            pass
+
     def update_kpi(self):
         total = len(self.all_rows)
         has_sheet = sum(1 for r in self.all_rows if r.HasSheet)
@@ -481,6 +538,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.lblKpiIFC.Text = str(count_ifc)
         self.lblKpiIFA.Text = str(count_ifa)
         self.lblKpiPrep.Text = str(count_prep)
+        self.update_checked_count()
 
     def on_filter_changed(self, sender, args):
         search_query = self.txtSearch.Text.strip().lower()
@@ -519,16 +577,19 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.displayed_rows = filtered
         self.lvAssemblies.ItemsSource = self.displayed_rows
         self.lvAssemblies.Items.Refresh()
+        self.update_checked_count()
 
     def on_select_all(self, sender, args):
         for r in self.displayed_rows:
             r.IsChecked = True
         self.lvAssemblies.Items.Refresh()
+        self.update_checked_count()
 
     def on_deselect_all(self, sender, args):
         for r in self.displayed_rows:
             r.IsChecked = False
         self.lvAssemblies.Items.Refresh()
+        self.update_checked_count()
 
     def on_refresh(self, sender, args):
         win_self = self

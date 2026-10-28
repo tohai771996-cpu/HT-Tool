@@ -78,6 +78,13 @@
                         </StackPanel>
                     </Border>
 
+                    <Border Style="{StaticResource KpiCardStyle}" Background="#EFF6FF" BorderBrush="#93C5FD" BorderThickness="1">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="Đang chọn" FontSize="10" Foreground="#1D4ED8" HorizontalAlignment="Center"/>
+                            <TextBlock x:Name="lblKpiChecked" Text="0" FontSize="15" FontWeight="Bold" Foreground="#2563EB" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+
                     <Border Style="{StaticResource KpiCardStyle}" Background="#E0F2FE" BorderBrush="#7DD3FC" BorderThickness="1">
                         <StackPanel HorizontalAlignment="Center">
                             <TextBlock Text="⚡ IFC (Thi công)" FontSize="10" Foreground="#0369A1" HorizontalAlignment="Center"/>
@@ -143,6 +150,14 @@
                     <ComboBoxItem Content="⚠️ Chưa có Sheet"/>
                     <ComboBoxItem Content="❌ Chưa tạo View nào"/>
                 </ComboBox>
+
+                <!-- Live Selection Counter Badge -->
+                <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,16,0">
+                    <TextBlock Text="Đang chọn:" FontSize="11" Foreground="#64748B" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <Border Background="#EFF6FF" BorderBrush="#93C5FD" BorderThickness="1" CornerRadius="4" Padding="8,3">
+                        <TextBlock x:Name="lblSelectedCount" Text="0 / 0" FontSize="11" FontWeight="Bold" Foreground="#1D4ED8"/>
+                    </Border>
+                </StackPanel>
 
                 <StackPanel Grid.Column="6" Orientation="Horizontal">
                     <Button x:Name="btnSelectAll" Content="Chọn tất cả" Width="80" Height="26" FontSize="11"
