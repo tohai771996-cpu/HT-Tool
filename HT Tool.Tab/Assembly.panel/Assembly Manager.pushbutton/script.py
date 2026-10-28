@@ -288,9 +288,15 @@ class AssemblyRowModel(object):
                         return rev_num.strip()
                     rev_elem = sheet.Document.GetElement(rev_id)
                     if rev_elem:
-                        r_num = getattr(rev_elem, "RevisionNumber", "")
-                        if r_num and r_num.strip():
-                            return r_num.strip()
+                        try:
+                            r_num = rev_elem.RevisionNumber
+                            if r_num and r_num.strip():
+                                return r_num.strip()
+                        except Exception:
+                            pass
+                        seq = getattr(rev_elem, "SequenceNumber", 0)
+                        if seq > 0:
+                            return str(seq)
         except Exception:
             pass
 
@@ -323,24 +329,38 @@ class AssemblyRowModel(object):
 
     @classmethod
     def collect_project_revisions(cls, doc):
-        """Thu thập toàn bộ các đợt Revision của dự án theo thứ tự SequenceNumber."""
+        """Thu thập toàn bộ các đợt Revision của dự án theo thứ tự SequenceNumber (An toàn với Per Sheet)."""
         import Autodesk.Revit.DB as DB
+        result = []
         try:
             rev_collector = DB.FilteredElementCollector(doc).OfClass(DB.Revision).ToElements()
             sorted_revs = sorted(rev_collector, key=lambda r: getattr(r, "SequenceNumber", 0))
-            return [
-                {
-                    "id": r.Id.IntegerValue,
-                    "elem_id": r.Id,
-                    "num": getattr(r, "RevisionNumber", "") or str(getattr(r, "SequenceNumber", 1)),
-                    "desc": getattr(r, "Description", "") or "",
-                    "date": getattr(r, "RevisionDate", "") or "",
-                    "seq": getattr(r, "SequenceNumber", 0)
-                }
-                for r in sorted_revs
-            ]
+            for r in sorted_revs:
+                seq = getattr(r, "SequenceNumber", 0)
+                desc = getattr(r, "Description", "") or ""
+                date = getattr(r, "RevisionDate", "") or ""
+
+                # Khi Numbering là 'Per Sheet', gọi r.RevisionNumber sẽ ném InvalidOperationException!
+                r_num = ""
+                try:
+                    r_num = r.RevisionNumber
+                except Exception:
+                    r_num = ""
+
+                elem_id = r.Id
+                id_val = elem_id.IntegerValue if hasattr(elem_id, "IntegerValue") else int(elem_id.ToString())
+
+                result.append({
+                    "id": id_val,
+                    "elem_id": elem_id,
+                    "num": r_num,
+                    "desc": desc,
+                    "date": date,
+                    "seq": seq
+                })
         except Exception:
-            return []
+            pass
+        return result
 
     @classmethod
     def collect_assembly_rows(cls, doc):
@@ -871,16 +891,20 @@ class AssemblyManagerWindow(forms.WPFWindow):
             r_num = rev["num"]
             r_desc = rev["desc"]
             r_date = rev["date"]
+            seq = rev["seq"]
 
-            label_parts = ["Rev {}".format(r_num)]
+            # Khớp chuẩn với bảng Sheet Issues/Revisions của Revit
+            if r_num and r_num != str(seq):
+                label_prefix = u"Rev {} (Seq {})".format(r_num, seq)
+            else:
+                label_prefix = u"Seq {:02d}".format(seq)
+
+            parts = [label_prefix]
             if r_desc:
-                label_parts.append(r_desc)
+                parts.append(r_desc)
+            display_text = u" — ".join(parts)
             if r_date:
-                label_parts.append("({})".format(r_date))
-
-            display_text = " — ".join(label_parts[:2])
-            if len(label_parts) > 2:
-                display_text += " " + label_parts[2]
+                display_text += u" ({})".format(r_date)
 
             item = ComboBoxItem()
             item.Content = display_text
@@ -993,7 +1017,13 @@ class AssemblyManagerWindow(forms.WPFWindow):
             if not target_rev:
                 return
 
-            rev_num_str = getattr(target_rev, "RevisionNumber", "") or str(getattr(target_rev, "SequenceNumber", ""))
+            rev_num_str = ""
+            try:
+                rev_num_str = target_rev.RevisionNumber
+            except Exception:
+                rev_num_str = ""
+            if not rev_num_str:
+                rev_num_str = str(getattr(target_rev, "SequenceNumber", 1))
 
             t = DB.Transaction(doc, "Batch Set Revision on Sheets")
             try:
@@ -1002,7 +1032,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
                 for r, s_id in sheet_plan:
                     sh = doc.GetElement(s_id)
                     if sh and isinstance(sh, DB.ViewSheet):
-                        # A. Native Revit Additional Revisions on Sheet
+                        # A. Native Revit Additional Revisions on Sheet (Revisions on Sheet)
                         try:
                             curr_rev_ids = list(sh.GetAdditionalRevisionIds())
                             if target_rev.Id not in curr_rev_ids:
@@ -1012,13 +1042,22 @@ class AssemblyManagerWindow(forms.WPFWindow):
                         except Exception:
                             pass
 
+                        # Lấy số revision thực tế hiển thị trên sheet này sau khi gán
+                        sheet_rev_num = ""
+                        try:
+                            sheet_rev_num = sh.GetRevisionNumberOnSheet(target_rev.Id)
+                        except Exception:
+                            sheet_rev_num = ""
+                        if not sheet_rev_num:
+                            sheet_rev_num = rev_num_str
+
                         # B. Fallback parameters trên Sheet & Titleblocks
                         candidates = ["Current Revision", "Revision", "REV", "Rev", "Phiên bản"]
                         for c in candidates:
                             try:
                                 p = sh.LookupParameter(c)
                                 if p and not p.IsReadOnly and p.StorageType == DB.StorageType.String:
-                                    p.Set(rev_num_str)
+                                    p.Set(sheet_rev_num)
                             except Exception:
                                 pass
 
@@ -1031,7 +1070,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
                                     try:
                                         p = tb.LookupParameter(c)
                                         if p and not p.IsReadOnly and p.StorageType == DB.StorageType.String:
-                                            p.Set(rev_num_str)
+                                            p.Set(sheet_rev_num)
                                     except Exception:
                                         pass
                         r.titleblocks = fresh_tbs

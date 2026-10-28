@@ -250,13 +250,13 @@
                     <!-- Divider 2 -->
                     <Border Grid.Column="3" Width="1" Height="20" Background="#E2E8F0" Margin="12,0"/>
 
-                    <!-- Section 3: Batch Revision -->
+                    <!-- Section 3: Batch Revision on Sheet -->
                     <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="Revision:" FontWeight="SemiBold" FontSize="11" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                        <ComboBox x:Name="cboBatchRevision" Width="200" Height="26" FontSize="11" VerticalContentAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBlock Text="Revision on Sheet:" FontWeight="SemiBold" FontSize="11" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="cboBatchRevision" Width="220" Height="26" FontSize="11" VerticalContentAlignment="Center" Margin="0,0,6,0"/>
                         <Button x:Name="btnAddRevision" Content="+ Tạo" Width="48" Height="26" FontSize="11"
                                 Background="#F1F5F9" Foreground="#475569" BorderBrush="#CBD5E1" Margin="0,0,6,0" ToolTip="Tạo Revision mới trong dự án"/>
-                        <Button x:Name="btnSetRevision" Content="Áp dụng Revision" Width="110" Height="26" FontSize="11"
+                        <Button x:Name="btnSetRevision" Content="Áp dụng lên Sheet" Width="115" Height="26" FontSize="11"
                                 Background="#EFF6FF" Foreground="#1D4ED8" BorderBrush="#BFDBFE" FontWeight="SemiBold"/>
                     </StackPanel>
                 </Grid>
