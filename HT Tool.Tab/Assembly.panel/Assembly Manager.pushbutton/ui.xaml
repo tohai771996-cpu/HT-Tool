@@ -1,7 +1,7 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Assembly Manager — Precast Wall Dashboard"
-        Height="740" Width="1260"
+        Height="780" Width="1260"
         MinHeight="600" MinWidth="1050"
         WindowStartupLocation="CenterScreen"
         Background="#F8FAFC"
@@ -199,49 +199,92 @@
         </Border>
 
         <!-- BOTTOM ACTION PANEL -->
-        <Border Grid.Row="3" Style="{StaticResource CardBorderStyle}">
+        <Border Grid.Row="3" Style="{StaticResource CardBorderStyle}" Padding="12,10">
             <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
 
-                <!-- Renumbering Section -->
-                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="Đổi tên / Renumber:" FontWeight="SemiBold" FontSize="11" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                    <TextBlock Text="Tiền tố:" FontSize="11" Foreground="#64748B" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                    <TextBox x:Name="txtRenumberPrefix" Text="PW-" Width="60" Height="26" VerticalContentAlignment="Center" FontSize="11" Margin="0,0,8,0"/>
-                    <TextBlock Text="Bắt đầu:" FontSize="11" Foreground="#64748B" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                    <TextBox x:Name="txtRenumberStart" Text="1" Width="40" Height="26" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" FontSize="11" Margin="0,0,10,0"/>
-                    <Button x:Name="btnRenumber" Content="Thực hiện Đổi tên" Width="120" Height="26" FontSize="11"
-                            Background="#F1F5F9" Foreground="#0F172A" BorderBrush="#94A3B8" FontWeight="SemiBold"/>
-                </StackPanel>
+                <!-- ROW 0: BATCH OPERATIONS -->
+                <Grid Grid.Row="0">
+                    <Grid.ColumnDefinitions>
+                        <!-- Section 1: Renumbering -->
+                        <ColumnDefinition Width="Auto"/>
+                        <!-- Divider 1 -->
+                        <ColumnDefinition Width="Auto"/>
+                        <!-- Section 2: Batch Issue Stage -->
+                        <ColumnDefinition Width="Auto"/>
+                        <!-- Divider 2 -->
+                        <ColumnDefinition Width="Auto"/>
+                        <!-- Section 3: Batch Revision -->
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
 
-                <!-- Batch Set Issue Status -->
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
-                    <Border Width="1" Height="20" Background="#E2E8F0" Margin="10,0,15,0"/>
-                    <TextBlock Text="Gán Giai đoạn Title Block:" FontWeight="SemiBold" FontSize="11" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <ComboBox x:Name="cboBatchIssue" Width="115" Height="26" FontSize="11" VerticalContentAlignment="Center" Margin="0,0,6,0">
-                        <ComboBoxItem Content="IFC" IsSelected="True"/>
-                        <ComboBoxItem Content="IFA"/>
-                        <ComboBoxItem Content="PREPARATION"/>
-                    </ComboBox>
-                    <Button x:Name="btnSetIssue" Content="Áp dụng Title Block" Width="125" Height="26" FontSize="11"
-                            Background="#EFF6FF" Foreground="#1D4ED8" BorderBrush="#BFDBFE" FontWeight="SemiBold"/>
-                </StackPanel>
+                    <!-- Section 1: Renumbering -->
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Đổi tên / Renumber:" FontWeight="SemiBold" FontSize="11" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBlock Text="Tiền tố:" FontSize="11" Foreground="#64748B" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <TextBox x:Name="txtRenumberPrefix" Text="PW-" Width="55" Height="26" VerticalContentAlignment="Center" FontSize="11" Margin="0,0,6,0"/>
+                        <TextBlock Text="Bắt đầu:" FontSize="11" Foreground="#64748B" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <TextBox x:Name="txtRenumberStart" Text="1" Width="35" Height="26" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" FontSize="11" Margin="0,0,8,0"/>
+                        <Button x:Name="btnRenumber" Content="Đổi tên" Width="75" Height="26" FontSize="11"
+                                Background="#F1F5F9" Foreground="#0F172A" BorderBrush="#94A3B8" FontWeight="SemiBold"/>
+                    </StackPanel>
 
-                <!-- Action Buttons -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal">
-                    <Button x:Name="btnCreatePrintSet" Content="Tạo Set In" Width="95" Height="32" FontSize="11"
-                            Background="#EFF6FF" Foreground="#1D4ED8" BorderBrush="#BFDBFE" FontWeight="SemiBold" Margin="0,0,8,0"/>
-                    <Button x:Name="btnSelectInRevit" Content="Chọn trong Revit" Width="115" Height="32" FontSize="11"
-                            Background="#F1F5F9" Foreground="#334155" BorderBrush="#CBD5E1" Margin="0,0,8,0"/>
-                    <Button x:Name="btnOpenSheet" Content="Mở Sheet" Width="85" Height="32" FontSize="11"
-                            Background="#F1F5F9" Foreground="#334155" BorderBrush="#CBD5E1" Margin="0,0,8,0"/>
-                    <Button x:Name="btnClose" Content="Đóng" Width="70" Height="32" FontSize="11"
-                            Background="#F8FAFC" Foreground="#64748B" BorderBrush="#CBD5E1"/>
-                </StackPanel>
+                    <!-- Divider 1 -->
+                    <Border Grid.Column="1" Width="1" Height="20" Background="#E2E8F0" Margin="12,0"/>
+
+                    <!-- Section 2: Batch Issue Stage -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Giai đoạn:" FontWeight="SemiBold" FontSize="11" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="cboBatchIssue" Width="105" Height="26" FontSize="11" VerticalContentAlignment="Center" Margin="0,0,6,0">
+                            <ComboBoxItem Content="IFC" IsSelected="True"/>
+                            <ComboBoxItem Content="IFA"/>
+                            <ComboBoxItem Content="PREPARATION"/>
+                        </ComboBox>
+                        <Button x:Name="btnSetIssue" Content="Áp dụng Title Block" Width="120" Height="26" FontSize="11"
+                                Background="#EFF6FF" Foreground="#1D4ED8" BorderBrush="#BFDBFE" FontWeight="SemiBold"/>
+                    </StackPanel>
+
+                    <!-- Divider 2 -->
+                    <Border Grid.Column="3" Width="1" Height="20" Background="#E2E8F0" Margin="12,0"/>
+
+                    <!-- Section 3: Batch Revision -->
+                    <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Revision:" FontWeight="SemiBold" FontSize="11" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="cboBatchRevision" Width="200" Height="26" FontSize="11" VerticalContentAlignment="Center" Margin="0,0,6,0"/>
+                        <Button x:Name="btnAddRevision" Content="+ Tạo" Width="48" Height="26" FontSize="11"
+                                Background="#F1F5F9" Foreground="#475569" BorderBrush="#CBD5E1" Margin="0,0,6,0" ToolTip="Tạo Revision mới trong dự án"/>
+                        <Button x:Name="btnSetRevision" Content="Áp dụng Revision" Width="110" Height="26" FontSize="11"
+                                Background="#EFF6FF" Foreground="#1D4ED8" BorderBrush="#BFDBFE" FontWeight="SemiBold"/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- ROW 1: SHORTCUT TIPS & ACTION BUTTONS -->
+                <Grid Grid.Row="1" Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="💡 Phím tắt:" FontSize="11" FontWeight="SemiBold" Foreground="#64748B" Margin="0,0,4,0"/>
+                        <TextBlock Text="Nhấn phím Space để đảo nhanh tick chọn | Nhấp đúp chuột để mở trực tiếp Sheet trong Revit" 
+                                   FontSize="11" Foreground="#94A3B8"/>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button x:Name="btnCreatePrintSet" Content="Tạo Set In" Width="95" Height="30" FontSize="11"
+                                Background="#EFF6FF" Foreground="#1D4ED8" BorderBrush="#BFDBFE" FontWeight="SemiBold" Margin="0,0,8,0"/>
+                        <Button x:Name="btnSelectInRevit" Content="Chọn trong Revit" Width="115" Height="30" FontSize="11"
+                                Background="#F1F5F9" Foreground="#334155" BorderBrush="#CBD5E1" Margin="0,0,8,0"/>
+                        <Button x:Name="btnOpenSheet" Content="Mở Sheet" Width="85" Height="30" FontSize="11"
+                                Background="#F1F5F9" Foreground="#334155" BorderBrush="#CBD5E1" Margin="0,0,8,0"/>
+                        <Button x:Name="btnClose" Content="Đóng" Width="70" Height="30" FontSize="11"
+                                Background="#F8FAFC" Foreground="#64748B" BorderBrush="#CBD5E1"/>
+                    </StackPanel>
+                </Grid>
             </Grid>
         </Border>
     </Grid>

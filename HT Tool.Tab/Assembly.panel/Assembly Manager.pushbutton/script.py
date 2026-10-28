@@ -322,6 +322,27 @@ class AssemblyRowModel(object):
         return u"—"
 
     @classmethod
+    def collect_project_revisions(cls, doc):
+        """Thu thập toàn bộ các đợt Revision của dự án theo thứ tự SequenceNumber."""
+        import Autodesk.Revit.DB as DB
+        try:
+            rev_collector = DB.FilteredElementCollector(doc).OfClass(DB.Revision).ToElements()
+            sorted_revs = sorted(rev_collector, key=lambda r: getattr(r, "SequenceNumber", 0))
+            return [
+                {
+                    "id": r.Id.IntegerValue,
+                    "elem_id": r.Id,
+                    "num": getattr(r, "RevisionNumber", "") or str(getattr(r, "SequenceNumber", 1)),
+                    "desc": getattr(r, "Description", "") or "",
+                    "date": getattr(r, "RevisionDate", "") or "",
+                    "seq": getattr(r, "SequenceNumber", 0)
+                }
+                for r in sorted_revs
+            ]
+        except Exception:
+            return []
+
+    @classmethod
     def collect_assembly_rows(cls, doc):
         """Thu thập toàn bộ Assembly, View, Sheet và TitleBlock trong Document."""
         import Autodesk.Revit.DB as DB
@@ -474,16 +495,22 @@ class AssemblyManagerWindow(forms.WPFWindow):
         cleaned = re.sub(r'[\\:\{\}\[\]\|;<>?\´`~*]', '_', raw_name.strip())
         return cleaned if cleaned else "Assembly"
 
-    def __init__(self, xaml_str, all_rows, handler, ext_event, row_cls):
+    def __init__(self, xaml_str, all_rows, handler, ext_event, row_cls, project_revisions=None):
         forms.WPFWindow.__init__(self, xaml_str, literal_string=True)
         self.handler = handler
         self.ext_event = ext_event
         self.row_cls = row_cls
         self.all_rows = all_rows
         self.displayed_rows = list(all_rows)
+        if project_revisions is None:
+            from pyrevit import revit
+            self.project_revisions = row_cls.collect_project_revisions(revit.doc) if revit.doc else []
+        else:
+            self.project_revisions = project_revisions
         
         self.lvAssemblies.ItemsSource = self.displayed_rows
         self.update_kpi()
+        self.populate_revision_combo()
         
         # Events
         self.txtSearch.TextChanged += self.on_filter_changed
@@ -493,6 +520,8 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.btnRefresh.Click += self.on_refresh
         self.btnRenumber.Click += self.on_renumber
         self.btnSetIssue.Click += self.on_batch_set_issue
+        self.btnAddRevision.Click += self.on_add_new_revision
+        self.btnSetRevision.Click += self.on_batch_set_revision
         self.btnSelectInRevit.Click += self.on_select_in_revit
         self.btnOpenSheet.Click += self.on_open_sheet
         self.btnCreatePrintSet.Click += self.on_create_print_set
@@ -663,12 +692,16 @@ class AssemblyManagerWindow(forms.WPFWindow):
             if not uidoc: return
             doc = uidoc.Document
             new_rows = win_self.row_cls.collect_assembly_rows(doc)
-            win_self.safe_ui_invoke(lambda: win_self.post_refresh_done(new_rows))
+            new_revs = win_self.row_cls.collect_project_revisions(doc)
+            win_self.safe_ui_invoke(lambda: win_self.post_refresh_done(new_rows, new_revs))
 
         self.run_in_revit(do_refresh, "Refresh Assemblies")
 
-    def post_refresh_done(self, new_rows):
+    def post_refresh_done(self, new_rows, new_revs=None):
         self.all_rows = new_rows
+        if new_revs is not None:
+            self.project_revisions = new_revs
+            self.populate_revision_combo()
         self.on_filter_changed(None, None)
         self.update_kpi()
 
@@ -819,6 +852,209 @@ class AssemblyManagerWindow(forms.WPFWindow):
             u"Đã gán thành công giai đoạn '{}' cho {} bản vẽ Assembly (tổng {} Title Block)!".format(
                 target_issue, row_count, updated_count
             ),
+            title=u"Thành công"
+        )
+
+    def populate_revision_combo(self, selected_rev_id=None):
+        from System.Windows.Controls import ComboBoxItem
+        self.cboBatchRevision.Items.Clear()
+        if not self.project_revisions:
+            item = ComboBoxItem()
+            item.Content = u"(Dự án chưa có Revision)"
+            item.Tag = None
+            self.cboBatchRevision.Items.Add(item)
+            self.cboBatchRevision.SelectedIndex = 0
+            return
+
+        sel_idx = 0
+        for i, rev in enumerate(self.project_revisions):
+            r_num = rev["num"]
+            r_desc = rev["desc"]
+            r_date = rev["date"]
+
+            label_parts = ["Rev {}".format(r_num)]
+            if r_desc:
+                label_parts.append(r_desc)
+            if r_date:
+                label_parts.append("({})".format(r_date))
+
+            display_text = " — ".join(label_parts[:2])
+            if len(label_parts) > 2:
+                display_text += " " + label_parts[2]
+
+            item = ComboBoxItem()
+            item.Content = display_text
+            item.Tag = rev["elem_id"]
+            self.cboBatchRevision.Items.Add(item)
+
+            if selected_rev_id and rev["elem_id"] == selected_rev_id:
+                sel_idx = i
+
+        if not selected_rev_id:
+            sel_idx = len(self.project_revisions) - 1
+
+        self.cboBatchRevision.SelectedIndex = sel_idx
+
+    def on_add_new_revision(self, sender, args):
+        from pyrevit import forms
+        import datetime
+
+        default_date = datetime.date.today().strftime("%d.%m.%y")
+        desc = forms.ask_for_string(
+            prompt=u"Nhập mô tả đợt Revision mới (Description):",
+            title=u"Tạo Revision mới",
+            default=u"FOR CONSTRUCTION"
+        )
+        if desc is None:
+            return
+
+        date_str = forms.ask_for_string(
+            prompt=u"Nhập ngày phát hành (Date):",
+            title=u"Ngày phát hành Revision",
+            default=default_date
+        )
+        if date_str is None:
+            date_str = default_date
+
+        win_self = self
+        def do_create_rev(uiapp):
+            import Autodesk.Revit.DB as DB
+            uidoc = uiapp.ActiveUIDocument
+            if not uidoc: return
+            doc = uidoc.Document
+
+            t = DB.Transaction(doc, "Create Project Revision")
+            try:
+                t.Start()
+                new_rev = DB.Revision.Create(doc)
+                if desc:
+                    new_rev.Description = desc
+                if date_str:
+                    new_rev.RevisionDate = date_str
+                doc.Regenerate()
+                new_id = new_rev.Id
+                t.Commit()
+            except Exception as ex:
+                if t.HasStarted() and not t.HasEnded():
+                    t.RollBack()
+                raise ex
+
+            updated_revs = win_self.row_cls.collect_project_revisions(doc)
+            win_self.safe_ui_invoke(lambda: win_self.post_create_rev_done(updated_revs, new_id))
+
+        self.run_in_revit(do_create_rev, "Create Project Revision")
+
+    def post_create_rev_done(self, updated_revs, new_id):
+        self.project_revisions = updated_revs
+        self.populate_revision_combo(selected_rev_id=new_id)
+        from pyrevit import forms
+        forms.alert(u"Đã tạo thành công Revision mới và chọn sẵn trong danh sách!", title=u"Thành công")
+
+    def on_batch_set_revision(self, sender, args):
+        from pyrevit import forms
+        sel_item = self.cboBatchRevision.SelectedItem
+        if not sel_item or not getattr(sel_item, "Tag", None):
+            forms.alert(u"Vui lòng chọn một Revision hợp lệ trong danh sách (hoặc nhấn nút '+ Tạo' để thêm mới).", title=u"Thông báo")
+            return
+
+        target_rev_id = sel_item.Tag
+        rev_display = getattr(sel_item, "Content", "Revision")
+
+        checked = [r for r in self.displayed_rows if r.IsChecked]
+        if not checked:
+            forms.alert(u"Vui lòng tích chọn ít nhất 1 Assembly để gán Revision.", title=u"Thông báo")
+            return
+
+        checked_with_sheet = [r for r in checked if r.HasSheet and r.sheet]
+        if not checked_with_sheet:
+            forms.alert(u"Các Assembly được chọn hiện chưa có Sheet bản vẽ nào được tạo.\nVui lòng tạo Sheet trước khi gán Revision.", title=u"Thông báo")
+            return
+
+        no_sheet_count = len(checked) - len(checked_with_sheet)
+        msg = u"Bạn có muốn gán Revision '{}' cho {} bản vẽ Assembly được chọn?".format(rev_display, len(checked_with_sheet))
+        if no_sheet_count > 0:
+            msg += u"\n(Lưu ý: {} Assembly chưa có Sheet sẽ được tự động bỏ qua)".format(no_sheet_count)
+
+        confirm = forms.alert(msg, title=u"Xác nhận gán Revision", yes=True, no=True)
+        if not confirm:
+            return
+
+        sheet_plan = [(r, r.sheet.Id) for r in checked_with_sheet]
+
+        win_self = self
+        def do_set_revision(uiapp):
+            import Autodesk.Revit.DB as DB
+            from System.Collections.Generic import List
+            uidoc = uiapp.ActiveUIDocument
+            if not uidoc: return
+            doc = uidoc.Document
+
+            target_rev = doc.GetElement(target_rev_id)
+            if not target_rev:
+                return
+
+            rev_num_str = getattr(target_rev, "RevisionNumber", "") or str(getattr(target_rev, "SequenceNumber", ""))
+
+            t = DB.Transaction(doc, "Batch Set Revision on Sheets")
+            try:
+                t.Start()
+                updated_count = 0
+                for r, s_id in sheet_plan:
+                    sh = doc.GetElement(s_id)
+                    if sh and isinstance(sh, DB.ViewSheet):
+                        # A. Native Revit Additional Revisions on Sheet
+                        try:
+                            curr_rev_ids = list(sh.GetAdditionalRevisionIds())
+                            if target_rev.Id not in curr_rev_ids:
+                                curr_rev_ids.append(target_rev.Id)
+                                sh.SetAdditionalRevisionIds(List[DB.ElementId](curr_rev_ids))
+                            updated_count += 1
+                        except Exception:
+                            pass
+
+                        # B. Fallback parameters trên Sheet & Titleblocks
+                        candidates = ["Current Revision", "Revision", "REV", "Rev", "Phiên bản"]
+                        for c in candidates:
+                            try:
+                                p = sh.LookupParameter(c)
+                                if p and not p.IsReadOnly and p.StorageType == DB.StorageType.String:
+                                    p.Set(rev_num_str)
+                            except Exception:
+                                pass
+
+                        fresh_tbs = []
+                        for tb_id in [tb.Id for tb in r.titleblocks]:
+                            tb = doc.GetElement(tb_id)
+                            if tb:
+                                fresh_tbs.append(tb)
+                                for c in candidates:
+                                    try:
+                                        p = tb.LookupParameter(c)
+                                        if p and not p.IsReadOnly and p.StorageType == DB.StorageType.String:
+                                            p.Set(rev_num_str)
+                                    except Exception:
+                                        pass
+                        r.titleblocks = fresh_tbs
+                        r.sheet = sh
+                        r.CurrentRevision = r.get_sheet_current_revision(sh, fresh_tbs)
+
+                doc.Regenerate()
+                t.Commit()
+                uidoc.RefreshActiveView()
+            except Exception as ex:
+                if t.HasStarted() and not t.HasEnded():
+                    t.RollBack()
+                raise ex
+
+            win_self.safe_ui_invoke(lambda: win_self.post_set_revision_done(rev_num_str, len(sheet_plan), updated_count))
+
+        self.run_in_revit(do_set_revision, "Batch Set Revision on Sheets")
+
+    def post_set_revision_done(self, rev_num_str, total_target, updated_count):
+        from pyrevit import forms
+        self.lvAssemblies.Items.Refresh()
+        forms.alert(
+            u"Đã gán thành công Revision '{}' cho {} bản vẽ Assembly!".format(rev_num_str, updated_count),
             title=u"Thành công"
         )
 
@@ -1060,6 +1296,8 @@ def main():
         UI.TaskDialog.Show("Thông báo", "Không tìm thấy Assembly nào trong dự án hiện tại.")
         return
 
+    project_revisions = AssemblyRowModel.collect_project_revisions(doc)
+
     ext_path = get_extension_path()
     ui_path = os.path.join(os.path.dirname(__file__), "ui.xaml")
     
@@ -1076,7 +1314,7 @@ def main():
     _CACHE.ext_event = ext_event
 
     # 3. Mở cửa sổ Modeless (Chạy nền không chặn tương tác Revit)
-    window = AssemblyManagerWindow(xaml_str, rows, handler, ext_event, AssemblyRowModel)
+    window = AssemblyManagerWindow(xaml_str, rows, handler, ext_event, AssemblyRowModel, project_revisions)
     _CACHE.active_window = window
     window.Show()
 
