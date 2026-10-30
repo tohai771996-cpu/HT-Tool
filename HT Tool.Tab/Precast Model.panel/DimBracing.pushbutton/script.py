@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 HT Tool - Dim Bracing Props
-Tự động tạo hệ Dim định vị cây chống theo Lưới trục (Grid)
-Hỗ trợ Phương án B: Cả 2 phương (Vuông góc Trục + Chuỗi Base Line dọc tường)
+Tu dong tao he Dim dinh vi cay chong theo Luoi truc (Grid)
+Ho tro Phuong an B: Ca 2 phuong (Vuong goc Truc/Mep tuong + Chuoi Base Line doc tuong)
 Author: Hai To
 """
 
@@ -36,11 +36,34 @@ from Autodesk.Revit.DB import (
     Reference,
     ReferenceArray,
     Transaction,
+    HostObjectUtils,
+    ShellLayerType,
+    Element,
 )
 from Autodesk.Revit.UI import TaskDialog
 from Autodesk.Revit.UI.Selection import ObjectType, ISelectionFilter
-from pyrevit import revit
+from pyrevit import revit, forms
 from pyrevit.forms import WPFWindow
+
+# --- RULE 10: Multi-workstation Self-Healing WPF Window Monkey-Patch ---
+try:
+    if hasattr(forms, "WPFWindow"):
+        _orig_contrast = getattr(forms.WPFWindow, "apply_contrast_foregrounds", None)
+        if _orig_contrast:
+            def _safe_contrast(self):
+                try:
+                    res = self.Resources
+                    if res:
+                        fg = res["pyRevitWindowForegroundBrush"]
+                        bg = res["pyRevitWindowBackgroundBrush"]
+                        if fg is None or not hasattr(fg, "Color") or bg is None or not hasattr(bg, "Color"):
+                            return
+                        _orig_contrast(self)
+                except Exception:
+                    pass
+            forms.WPFWindow.apply_contrast_foregrounds = _safe_contrast
+except Exception:
+    pass
 
 doc = revit.doc
 uidoc = revit.uidoc
@@ -49,6 +72,34 @@ SCRIPT_DIR = os.path.dirname(__file__)
 CONFIG_PATH = os.path.join(SCRIPT_DIR, "config.json")
 XAML_PATH = os.path.join(SCRIPT_DIR, "ui.xaml")
 MM_TO_FEET = 1.0 / 304.8
+
+
+def get_type_name(elem):
+    """RULE 14: Safe access to ElementType Name in IronPython"""
+    if not elem:
+        return ""
+    try:
+        val = Element.Name.__get__(elem)
+        if val:
+            return val
+    except Exception:
+        pass
+    try:
+        p = elem.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_NAME)
+        if p and p.AsString():
+            return p.AsString()
+    except Exception:
+        pass
+    try:
+        p = elem.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
+        if p and p.AsString():
+            return p.AsString()
+    except Exception:
+        pass
+    try:
+        return elem.Name
+    except Exception:
+        return ""
 
 
 def load_config():
@@ -92,10 +143,15 @@ class PropSelectionFilter(ISelectionFilter):
 
 
 def get_prop_foot_reference(prop):
-    """Lấy reference plane tại chân cây chống (WeakReference :1023:SURFACE)"""
+    """Lấy reference plane tại chân cây chống (WeakReference :1023:SURFACE hoặc :1027:LINEAR)"""
     for r in prop.GetReferences(FamilyInstanceReferenceType.WeakReference):
         stable = r.ConvertToStableRepresentation(doc)
         if "1023:SURFACE" in stable:
+            return r
+
+    for r in prop.GetReferences(FamilyInstanceReferenceType.WeakReference):
+        stable = r.ConvertToStableRepresentation(doc)
+        if "1027:LINEAR" in stable:
             return r
 
     for rtype in [
@@ -109,21 +165,23 @@ def get_prop_foot_reference(prop):
     return None
 
 
-def get_prop_wall_reference(prop, wall_dir):
-    """Lấy reference plane cây chống song song với Grid vuông góc (đo dọc tường)"""
-    dot = abs(prop.FacingOrientation.DotProduct(wall_dir))
-    if dot > 0.5:
-        refs = prop.GetReferences(FamilyInstanceReferenceType.CenterFrontBack)
-        if refs and len(refs) > 0:
-            return refs[0]
-    else:
-        refs = prop.GetReferences(FamilyInstanceReferenceType.CenterLeftRight)
-        if refs and len(refs) > 0:
-            return refs[0]
+def get_prop_wall_reference(prop):
+    """
+    Lấy reference plane cây chống song song với Grid cắt ngang (chuỗi Base Line dọc tường).
+    Family HPCE_FERRULE-PROP W BRACING_V3 sử dụng CenterFrontBack (:4:SURFACE).
+    """
+    refs = prop.GetReferences(FamilyInstanceReferenceType.CenterFrontBack)
+    if refs and len(refs) > 0:
+        return refs[0]
+
+    for r in prop.GetReferences(FamilyInstanceReferenceType.WeakReference):
+        stable = r.ConvertToStableRepresentation(doc)
+        if "4:SURFACE" in stable or "1027:LINEAR" in stable:
+            return r
 
     for rtype in [
-        FamilyInstanceReferenceType.CenterFrontBack,
         FamilyInstanceReferenceType.CenterLeftRight,
+        FamilyInstanceReferenceType.StrongReference,
     ]:
         refs = prop.GetReferences(rtype)
         if refs and len(refs) > 0:
@@ -133,8 +191,11 @@ def get_prop_wall_reference(prop, wall_dir):
 
 class DimBracingUI(WPFWindow):
     def __init__(self, xaml_file):
-        with codecs.open(xaml_file, "r", "utf-8") as f:
-            xaml_str = f.read()
+        # RULE 12: Clean UTF-8 No BOM load
+        with codecs.open(xaml_file, "r", "utf-8-sig") as f:
+            xaml_str = f.read().strip()
+        if xaml_str.startswith(u"\ufeff"):
+            xaml_str = xaml_str[1:]
         WPFWindow.__init__(self, xaml_str, literal_string=True)
 
         self.cfg = load_config()
@@ -159,8 +220,7 @@ class DimBracingUI(WPFWindow):
                 linear_types.append(dt)
 
         def sort_priority(dt):
-            p = dt.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_NAME)
-            name = p.AsString() if p else ""
+            name = get_type_name(dt)
             uname = name.upper()
             if "2.5 MS GOTHIC BASE LINE" in uname:
                 return (0, name)
@@ -174,8 +234,9 @@ class DimBracingUI(WPFWindow):
 
         self.dim_type_dict = {}
         for dt in linear_types:
-            p = dt.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_NAME)
-            name = p.AsString() if p else str(dt.Id)
+            name = get_type_name(dt)
+            if not name:
+                name = str(dt.Id.IntegerValue)
             self.dim_type_dict[name] = dt
             self.CmbDimType.Items.Add(name)
 
@@ -307,7 +368,7 @@ def run():
     for p in props:
         h = p.Host
         if h and isinstance(h, Wall):
-            wall_groups.setdefault(h.Id, []).append(p)
+            wall_groups.setdefault(h.Id.IntegerValue, []).append(p)
         else:
             pt = p.Location.Point
             best_w = None
@@ -321,7 +382,7 @@ def run():
                 except Exception:
                     pass
             if best_w and min_d < 3.5:
-                wall_groups.setdefault(best_w.Id, []).append(p)
+                wall_groups.setdefault(best_w.Id.IntegerValue, []).append(p)
 
     if not wall_groups:
         TaskDialog.Show("HT Tool", "Không tìm thấy cấu kiện tường tương ứng cho các cây chống!")
@@ -345,7 +406,7 @@ def run():
 
     try:
         for wid, plist in wall_groups.items():
-            w = doc.GetElement(wid)
+            w = doc.GetElement(revit.DB.ElementId(wid))
             if not w or not hasattr(w, "Location") or not w.Location.Curve:
                 continue
 
@@ -353,104 +414,184 @@ def run():
             P0 = c.GetEndPoint(0)
             P1 = c.GetEndPoint(1)
             w_dir = (P1 - P0).Normalize()
+            L_wall = c.Length
             w_mid = (P0 + P1) * 0.5
-            w_norm_ext = (
-                w.Orientation
-                if hasattr(w, "Orientation")
-                else XYZ(-w_dir.Y, w_dir.X, 0)
-            )
 
-            # --- PHƯƠNG 1: Dim từ Trục song song -> Chân cây chống (Vuông góc Trục) ---
+            # Xác định vector pháp tuyến hướng về phía cây chống (n_props)
+            w_norm_raw = XYZ(-w_dir.Y, w_dir.X, 0)
+            avg_p = XYZ(0, 0, 0)
+            for p in plist:
+                avg_p += p.Location.Point
+            avg_p = avg_p * (1.0 / len(plist))
+            dn = (avg_p - P0).DotProduct(w_norm_raw)
+            n_props = w_norm_raw if dn >= 0 else -w_norm_raw
+
+            # =========================================================================
+            # PHƯƠNG 1: Dim Vuông góc từ Lưới trục song song / Mép tường ra Chân chống
+            # =========================================================================
             if win.mode in ["both", "perp"]:
-                parallel_grids = []
-                for g in all_grids:
-                    try:
-                        gc = g.Curve
-                        g_dir = (gc.GetEndPoint(1) - gc.GetEndPoint(0)).Normalize()
-                        if abs(w_dir.DotProduct(g_dir)) > 0.80:
-                            parallel_grids.append((g, gc.Distance(w_mid), g_dir))
-                    except Exception:
-                        pass
-
-                if parallel_grids:
-                    parallel_grids.sort(key=lambda x: x[1])
-                    best_par_g, min_dist, par_g_dir = parallel_grids[0]
-
-                    target_p = plist[0]
-                    ref_foot = get_prop_foot_reference(target_p)
-                    if ref_foot:
-                        g_norm = XYZ(-par_g_dir.Y, par_g_dir.X, 0)
-                        g_p0 = best_par_g.Curve.GetEndPoint(0)
-                        dim_dir = g_norm
-                        if (target_p.Location.Point - g_p0).DotProduct(dim_dir) < 0:
-                            dim_dir = -dim_dir
-
-                        ref_arr1 = ReferenceArray()
-                        ref_arr1.Append(Reference(best_par_g))
-                        ref_arr1.Append(ref_foot)
-
-                        p_base1 = target_p.Location.Point + w_dir * offset_along_ft
-                        p_start1 = XYZ(p_base1.X, p_base1.Y, z_lev)
-                        p_end1 = p_start1 + dim_dir * 10.0
-                        line1 = Line.CreateBound(p_start1, p_end1)
-
+                target_p = plist[0]
+                ref_foot = get_prop_foot_reference(target_p)
+                if ref_foot:
+                    # 1.1 Tìm Lưới trục song song gần nhất
+                    parallel_grids = []
+                    for g in all_grids:
                         try:
-                            d1 = doc.Create.NewDimension(
-                                active_view, line1, ref_arr1, win.selected_dim_type
-                            )
-                            if d1:
-                                created_perp.append(d1)
+                            gc = g.Curve
+                            g_dir = (gc.GetEndPoint(1) - gc.GetEndPoint(0)).Normalize()
+                            if abs(w_dir.DotProduct(g_dir)) > 0.85:
+                                dist_to_wall = gc.Distance(w_mid)
+                                if dist_to_wall < (5000.0 * MM_TO_FEET):
+                                    parallel_grids.append((g, dist_to_wall, g_dir))
                         except Exception:
                             pass
 
-            # --- PHƯƠNG 2: Chuỗi Dim Base Line dọc tường từ Trục vuông góc ---
+                    ref_base = None
+                    if parallel_grids:
+                        parallel_grids.sort(key=lambda x: x[1])
+                        best_par_g = parallel_grids[0][0]
+                        ref_base = Reference(best_par_g)
+                    else:
+                        # 1.2 Fallback: Mặt ngoài của Tường (Wall Side Face)
+                        # Đảm bảo chọn đúng mặt cùng phía với cây chống
+                        shell_type = ShellLayerType.Exterior
+                        if hasattr(w, "Orientation"):
+                            if n_props.DotProduct(w.Orientation) < 0:
+                                shell_type = ShellLayerType.Interior
+                        try:
+                            side_faces = HostObjectUtils.GetSideFaces(w, shell_type)
+                            if side_faces and len(side_faces) > 0:
+                                ref_base = side_faces[0]
+                        except Exception:
+                            pass
+
+                    if ref_base:
+                        ref_arr_perp = ReferenceArray()
+                        ref_arr_perp.Append(ref_base)
+                        ref_arr_perp.Append(ref_foot)
+
+                        p_base_perp = target_p.Location.Point + w_dir * offset_along_ft
+                        p_start_perp = XYZ(p_base_perp.X, p_base_perp.Y, z_lev)
+                        p_end_perp = p_start_perp + n_props * 10.0
+                        line_perp = Line.CreateBound(p_start_perp, p_end_perp)
+
+                        try:
+                            d_perp = doc.Create.NewDimension(
+                                active_view, line_perp, ref_arr_perp, win.selected_dim_type
+                            )
+                            if d_perp:
+                                created_perp.append(d_perp)
+                        except Exception:
+                            pass
+
+            # =========================================================================
+            # PHƯƠNG 2: Chuỗi Dim Base Line dọc tường phân nhánh theo Lưới trục cắt
+            # =========================================================================
             if win.mode in ["both", "along"]:
-                perp_grids = []
+                # 2.1 Tìm tất cả các Lưới trục cắt ngang qua tường (hoặc gần đầu tường)
+                grid_ints = []
                 for g in all_grids:
                     try:
                         gc = g.Curve
-                        g_dir = (gc.GetEndPoint(1) - gc.GetEndPoint(0)).Normalize()
-                        if abs(w_dir.DotProduct(g_dir)) < 0.20:
-                            perp_grids.append((g, gc.Distance(w_mid)))
+                        gdir = (gc.GetEndPoint(1) - gc.GetEndPoint(0)).Normalize()
+                        # Lưới trục không song song với tường (góc cắt >= 15 độ)
+                        if abs(w_dir.DotProduct(gdir)) < 0.96:
+                            denom = w_dir.X * gdir.Y - w_dir.Y * gdir.X
+                            if abs(denom) > 1e-5:
+                                gp0 = gc.GetEndPoint(0)
+                                t_int = ((gp0.X - P0.X) * gdir.Y - (gp0.Y - P0.Y) * gdir.X) / denom
+                                dist_to_seg = 0.0
+                                if t_int < 0:
+                                    dist_to_seg = -t_int
+                                elif t_int > L_wall:
+                                    dist_to_seg = t_int - L_wall
+                                # Chỉ lấy các lưới trục cắt qua hoặc cách đầu tường <= 3000 mm
+                                if dist_to_seg < (3000.0 * MM_TO_FEET):
+                                    grid_ints.append((g, t_int, dist_to_seg))
                     except Exception:
                         pass
 
-                if perp_grids:
-                    perp_grids.sort(key=lambda x: x[1])
-                    best_perp_g = perp_grids[0][0]
+                if grid_ints:
+                    # 2.2 Gán mỗi cây chống vào Lưới trục gần nhất
+                    grid_prop_map = {}
+                    for p in plist:
+                        t_p = (p.Location.Point - P0).DotProduct(w_dir)
+                        best_g_tuple = min(grid_ints, key=lambda x: abs(t_p - x[1]))
+                        best_g = best_g_tuple[0]
+                        grid_prop_map.setdefault(best_g, []).append((p, t_p, best_g_tuple[1]))
 
-                    # Sắp xếp các cây chống dọc theo tường tính từ P0
-                    plist_sorted = sorted(
-                        plist, key=lambda p: (p.Location.Point - P0).DotProduct(w_dir)
-                    )
+                    # 2.3 Phân nhánh Dương / Âm cho từng Lưới trục
+                    for g, p_tuples in grid_prop_map.items():
+                        t_grid = p_tuples[0][2]
 
-                    ref_arr2 = ReferenceArray()
-                    ref_arr2.Append(Reference(best_perp_g))
+                        pos_branch = []
+                        neg_branch = []
+                        for p, t_p, _ in p_tuples:
+                            delta_t = t_p - t_grid
+                            if delta_t >= 0:
+                                pos_branch.append((p, delta_t))
+                            else:
+                                neg_branch.append((p, -delta_t))
 
-                    valid_chain = True
-                    for p in plist_sorted:
-                        pref = get_prop_wall_reference(p, w_dir)
-                        if pref:
-                            ref_arr2.Append(pref)
-                        else:
-                            valid_chain = False
-                            break
+                        # Sắp xếp theo khoảng cách tăng dần tính từ Lưới trục mốc
+                        pos_branch.sort(key=lambda x: x[1])
+                        neg_branch.sort(key=lambda x: x[1])
 
-                    if valid_chain and ref_arr2.Size >= 2:
-                        p_base2 = w_mid + w_norm_ext * offset_ext_ft
-                        p_start2 = XYZ(p_base2.X, p_base2.Y, z_lev)
-                        p_end2 = p_start2 + w_dir * 10.0
-                        line2 = Line.CreateBound(p_start2, p_end2)
+                        # --- Tạo chuỗi Dim Nhánh Dương (theo hướng +w_dir) ---
+                        if pos_branch:
+                            ref_arr_pos = ReferenceArray()
+                            ref_arr_pos.Append(Reference(g))
+                            valid_pos = True
+                            for p, _ in pos_branch:
+                                pref = get_prop_wall_reference(p)
+                                if pref:
+                                    ref_arr_pos.Append(pref)
+                                else:
+                                    valid_pos = False
+                                    break
 
-                        try:
-                            d2 = doc.Create.NewDimension(
-                                active_view, line2, ref_arr2, win.selected_dim_type
-                            )
-                            if d2:
-                                created_along.append(d2)
-                        except Exception:
-                            pass
+                            if valid_pos and ref_arr_pos.Size >= 2:
+                                p_base_pos = P0 + w_dir * t_grid + n_props * offset_ext_ft
+                                p_start_pos = XYZ(p_base_pos.X, p_base_pos.Y, z_lev)
+                                p_end_pos = p_start_pos + w_dir * 10.0
+                                line_pos = Line.CreateBound(p_start_pos, p_end_pos)
+                                try:
+                                    d_pos = doc.Create.NewDimension(
+                                        active_view, line_pos, ref_arr_pos, win.selected_dim_type
+                                    )
+                                    if d_pos:
+                                        created_along.append(d_pos)
+                                except Exception:
+                                    pass
 
+                        # --- Tạo chuỗi Dim Nhánh Âm (theo hướng -w_dir) ---
+                        if neg_branch:
+                            ref_arr_neg = ReferenceArray()
+                            ref_arr_neg.Append(Reference(g))
+                            valid_neg = True
+                            for p, _ in neg_branch:
+                                pref = get_prop_wall_reference(p)
+                                if pref:
+                                    ref_arr_neg.Append(pref)
+                                else:
+                                    valid_neg = False
+                                    break
+
+                            if valid_neg and ref_arr_neg.Size >= 2:
+                                p_base_neg = P0 + w_dir * t_grid + n_props * offset_ext_ft
+                                p_start_neg = XYZ(p_base_neg.X, p_base_neg.Y, z_lev)
+                                p_end_neg = p_start_neg - w_dir * 10.0
+                                line_neg = Line.CreateBound(p_start_neg, p_end_neg)
+                                try:
+                                    d_neg = doc.Create.NewDimension(
+                                        active_view, line_neg, ref_arr_neg, win.selected_dim_type
+                                    )
+                                    if d_neg:
+                                        created_along.append(d_neg)
+                                except Exception:
+                                    pass
+
+        # RULE 7: Canvas Redraw & Immediate Commit
         doc.Regenerate()
         t.Commit()
 
@@ -459,9 +600,9 @@ def run():
 
         msg = "Tạo hệ Dim định vị cây chống thành công!\n"
         if created_perp:
-            msg += "\n- Phương 1 (Trục -> Chân chống): {} đường".format(len(created_perp))
+            msg += "\n- Phương 1 (Vuông góc Trục / Mép tường -> Chân chống): {} đường".format(len(created_perp))
         if created_along:
-            msg += "\n- Phương 2 (Chuỗi Base Line dọc tường): {} chuỗi".format(len(created_along))
+            msg += "\n- Phương 2 (Chuỗi Base Line dọc tường theo Trục): {} chuỗi".format(len(created_along))
         TaskDialog.Show("HT Tool - Dim Bracing", msg)
 
     except Exception as ex:
