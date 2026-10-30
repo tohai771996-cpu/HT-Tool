@@ -1,0 +1,192 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="HPCE - Clone Precast Shop Drawing (Template -> Target)"
+        Width="820" Height="700"
+        MinWidth="740" MinHeight="620"
+        WindowStartupLocation="CenterScreen"
+        Background="#F8FAFC"
+        FontFamily="Segoe UI">
+    <Window.Resources>
+        <ResourceDictionary>
+            <Color x:Key="pyRevitWindowForegroundColor">#0F172A</Color>
+            <SolidColorBrush x:Key="pyRevitWindowForegroundBrush" Color="#0F172A"/>
+            <Color x:Key="pyRevitWindowBackgroundColor">#F8FAFC</Color>
+            <SolidColorBrush x:Key="pyRevitWindowBackgroundBrush" Color="#F8FAFC"/>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- HEADER BANNER -->
+        <Border Grid.Row="0" Background="#0F172A" Padding="18,12">
+            <Grid>
+                <StackPanel>
+                    <TextBlock Text="CLONE PRECAST SHOP DRAWING (BẢN VẼ MẪU ➔ BẢN VẼ MỚI TRỌN GÓI A-Z)"
+                               Foreground="#F8FAFC" FontSize="15" FontWeight="Bold"/>
+                    <TextBlock Text="Tự động tạo Sheet + Views (nếu chưa có) &amp; Sao chép toàn bộ tầng Dim, Dim Text, Tags, Spot Elevations, 2D Notes"
+                               Foreground="#38BDF8" FontSize="11.5" Margin="0,3,0,0"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- STEP 1: MODE SELECTION -->
+        <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1"
+                CornerRadius="6" Margin="14,10,14,4" Padding="12,8">
+            <StackPanel>
+                <TextBlock Text="1. Chọn Chế độ Sao chép:" FontWeight="Bold" Foreground="#0F172A" Margin="0,0,0,5"/>
+                <WrapPanel Orientation="Horizontal">
+                    <RadioButton x:Name="rbAssemblyMode"
+                                 Content="⚡ Theo Assembly (Tự động Tạo Sheet + Views mới &amp; Clone trọn gói từ Sheet mẫu)"
+                                 FontWeight="Bold" Foreground="#0284C7" IsChecked="True"
+                                 VerticalAlignment="Center" Margin="0,2,20,2"/>
+                    <RadioButton x:Name="rbSheetMode"
+                                 Content="📄 Theo Sheet đã có sẵn"
+                                 FontWeight="SemiBold" Foreground="#334155"
+                                 VerticalAlignment="Center" Margin="0,2,20,2"/>
+                    <RadioButton x:Name="rbViewMode"
+                                 Content="🖼️ Theo View lẻ"
+                                 FontWeight="SemiBold" Foreground="#334155"
+                                 VerticalAlignment="Center" Margin="0,2,0,2"/>
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- STEP 2: SOURCE TEMPLATE SELECTION -->
+        <Border Grid.Row="2" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1"
+                CornerRadius="6" Margin="14,4,14,4" Padding="12,10">
+            <StackPanel>
+                <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="2. Chọn Bản vẽ Mẫu (Source Reference - Đã hoàn thiện):"
+                               FontWeight="Bold" Foreground="#0F172A" VerticalAlignment="Center"/>
+                    <Button x:Name="btnUseActive" Grid.Column="2" Content="📌 Lấy View/Sheet đang mở"
+                            Padding="10,3" Background="#E0F2FE" Foreground="#0369A1"
+                            BorderBrush="#7DD3FC" FontWeight="SemiBold" Cursor="Hand"/>
+                </Grid>
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="190"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="txtSearchSource" Grid.Column="0" Height="28"
+                             VerticalContentAlignment="Center" Padding="6,0"
+                             Margin="0,0,8,0" ToolTip="Gõ để lọc nhanh bản vẽ mẫu..."/>
+                    <ComboBox x:Name="cboSource" Grid.Column="1" Height="28"
+                              DisplayMemberPath="DisplayName" VerticalContentAlignment="Center"/>
+                </Grid>
+
+                <Border Background="#F1F5F9" CornerRadius="4" Padding="8,5" Margin="0,6,0,0">
+                    <TextBlock x:Name="lblSourceSummary"
+                               Text="ℹ️ Đang phân tích cấu trúc bản vẽ mẫu..."
+                               Foreground="#0F172A" FontSize="11.5" FontWeight="SemiBold"/>
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <!-- STEP 3: TARGET SELECTION LIST -->
+        <Border Grid.Row="3" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1"
+                CornerRadius="6" Margin="14,4,14,4" Padding="12,10">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0" Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="200"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="lblTargetHeader" Grid.Column="0"
+                               Text="3. Chọn Assembly / Bản vẽ Mới cần áp dụng:"
+                               FontWeight="Bold" Foreground="#0F172A" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBox x:Name="txtSearchTarget" Grid.Column="1" Height="26"
+                             VerticalContentAlignment="Center" Padding="6,0"
+                             ToolTip="Lọc danh sách đích..."/>
+                    <TextBlock x:Name="lblTargetCount" Grid.Column="2" Text="Đã chọn: 0"
+                               Foreground="#0284C7" FontWeight="Bold" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                    <Button x:Name="btnSelectAll" Grid.Column="3" Content="Chọn tất cả"
+                            Padding="8,2" Margin="0,0,6,0"/>
+                    <Button x:Name="btnSelectNone" Grid.Column="4" Content="Bỏ chọn"
+                            Padding="8,2"/>
+                </Grid>
+
+                <ListBox x:Name="lstTargets" Grid.Row="1" BorderBrush="#CBD5E1" BorderThickness="1"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}"
+                                      Content="{Binding DisplayName}"
+                                      Margin="4,3" FontSize="12" Foreground="#1E293B"/>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
+        </Border>
+
+        <!-- STEP 4: CLONING OPTIONS -->
+        <Border Grid.Row="4" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1"
+                CornerRadius="6" Margin="14,4,14,4" Padding="12,10">
+            <StackPanel>
+                <TextBlock Text="4. Các Thành phần Tự động Khởi tạo &amp; Sao chép:"
+                           FontWeight="Bold" Foreground="#0F172A" Margin="0,0,0,6"/>
+                <UniformGrid Columns="2" Rows="3">
+                    <CheckBox x:Name="chkCloneDims" IsChecked="True" Margin="0,3"
+                              Content="Đường Dim, Vị trí tầng Dim &amp; Chữ Dim (Prefix/Suffix/Offset)"
+                              FontWeight="SemiBold" Foreground="#0F172A"/>
+                    <CheckBox x:Name="chkCloneTags" IsChecked="True" Margin="0,3"
+                              Content="Nhãn Tag Phụ kiện (IndependentTag + Vị trí Leader)"
+                              FontWeight="SemiBold" Foreground="#0F172A"/>
+                    <CheckBox x:Name="chkCloneSpots" IsChecked="True" Margin="0,3"
+                              Content="Cao độ Spot Elevations (TOP - SD / BOP - SD)"
+                              Foreground="#1E293B"/>
+                    <CheckBox x:Name="chkClone2D" IsChecked="True" Margin="0,3"
+                              Content="Chữ ghi chú (TextNote), Ký hiệu 2D (Detail Item/Line/Region)"
+                              Foreground="#1E293B"/>
+                    <CheckBox x:Name="chkSyncViewports" IsChecked="True" Margin="0,3"
+                              Content="Tạo Sheet &amp; Views mới (nếu chưa có) + Đồng bộ vị trí Viewport"
+                              Foreground="#0284C7" FontWeight="SemiBold"/>
+                    <CheckBox x:Name="chkCleanExisting" IsChecked="True" Margin="0,3"
+                              Content="Xóa Dim &amp; Tag cũ trên bản vẽ đích trước khi tái tạo"
+                              Foreground="#DC2626" FontWeight="SemiBold"/>
+                </UniformGrid>
+            </StackPanel>
+        </Border>
+
+        <!-- FOOTER ACTIONS -->
+        <Border Grid.Row="5" Background="#F1F5F9" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0"
+                Padding="14,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="lblStatus" Grid.Column="0"
+                           Text="Sẵn sàng. Không cần tạo View trước nếu dùng chế độ 'Theo Assembly'."
+                           Foreground="#475569" VerticalAlignment="Center" FontSize="11.5"/>
+                <Button x:Name="btnCancel" Grid.Column="1" Content="Đóng"
+                        Width="90" Height="34" Margin="0,0,10,0"/>
+                <Button x:Name="btnRun" Grid.Column="2" Content="🚀 THỰC THI CLONE BẢN VẼ"
+                        Width="230" Height="34" Background="#0284C7" Foreground="#FFFFFF"
+                        FontWeight="Bold" BorderThickness="0" Cursor="Hand"/>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
