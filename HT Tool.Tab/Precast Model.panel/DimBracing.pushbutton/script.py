@@ -439,7 +439,8 @@ def run():
                         try:
                             gc = g.Curve
                             g_dir = (gc.GetEndPoint(1) - gc.GetEndPoint(0)).Normalize()
-                            if abs(w_dir.DotProduct(g_dir)) > 0.85:
+                            # Lưới trục song song với tường (dung sai góc <= 1 độ)
+                            if abs(w_dir.DotProduct(g_dir)) > 0.98:
                                 dist_to_wall = gc.Distance(w_mid)
                                 if dist_to_wall < (5000.0 * MM_TO_FEET):
                                     parallel_grids.append((g, dist_to_wall, g_dir))
@@ -494,8 +495,8 @@ def run():
                     try:
                         gc = g.Curve
                         gdir = (gc.GetEndPoint(1) - gc.GetEndPoint(0)).Normalize()
-                        # Lưới trục không song song với tường (góc cắt >= 15 độ)
-                        if abs(w_dir.DotProduct(gdir)) < 0.96:
+                        # Lưới trục vuông góc với tường (dung sai góc <= 2 độ) để đảm bảo Reference planes song song
+                        if abs(w_dir.DotProduct(gdir)) < 0.05:
                             denom = w_dir.X * gdir.Y - w_dir.Y * gdir.X
                             if abs(denom) > 1e-5:
                                 gp0 = gc.GetEndPoint(0)
