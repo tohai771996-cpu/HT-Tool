@@ -391,15 +391,26 @@ def get_wall_boundary_edges(wall, view):
     u_faces.sort(key=lambda x: x[2])
     v_faces.sort(key=lambda x: x[2])
 
+    min_u = front_vert_edges[0][2]
+    max_u = front_vert_edges[-1][2]
+    min_v = front_horiz_edges[0][2]
+    max_v = front_horiz_edges[-1][2]
+
+    # Prefer outer PlanarFace (:SURFACE) over view-specific cut edges (:CUT_EDGE) when a face aligns with outer boundary
+    left_ref = u_faces[0][1] if (u_faces and abs(u_faces[0][2] - min_u) <= 0.02) else front_vert_edges[0][1]
+    right_ref = u_faces[-1][1] if (u_faces and abs(u_faces[-1][2] - max_u) <= 0.02) else front_vert_edges[-1][1]
+    bottom_ref = v_faces[0][1] if (v_faces and abs(v_faces[0][2] - min_v) <= 0.02) else front_horiz_edges[0][1]
+    top_ref = v_faces[-1][1] if (v_faces and abs(v_faces[-1][2] - max_v) <= 0.02) else front_horiz_edges[-1][1]
+
     return {
-        "left_ref": front_vert_edges[0][1],
-        "right_ref": front_vert_edges[-1][1],
-        "min_u": front_vert_edges[0][2],
-        "max_u": front_vert_edges[-1][2],
-        "bottom_ref": front_horiz_edges[0][1],
-        "top_ref": front_horiz_edges[-1][1],
-        "min_v": front_horiz_edges[0][2],
-        "max_v": front_horiz_edges[-1][2],
+        "left_ref": left_ref,
+        "right_ref": right_ref,
+        "min_u": min_u,
+        "max_u": max_u,
+        "bottom_ref": bottom_ref,
+        "top_ref": top_ref,
+        "min_v": min_v,
+        "max_v": max_v,
         "front_pt": front_vert_edges[0][3],
         "vert_edges": front_vert_edges,
         "horiz_edges": front_horiz_edges,
@@ -595,7 +606,7 @@ def build_view_panel_context(doc, view):
 def resolve_family_instance_ref(doc, instance, view, sub_role, stable_suffix, axis_mode, wall_min_v, wall_max_v):
     fname_low = get_family_name(instance).lower()
 
-    if stable_suffix:
+    if stable_suffix and "CUT_EDGE" not in stable_suffix.upper():
         inst_rep = "{}:0:INSTANCE:{}:{}".format(instance.UniqueId, instance.Symbol.UniqueId, stable_suffix)
         try:
             r = DB.Reference.ParseFromStableRepresentation(doc, inst_rep)
@@ -900,9 +911,9 @@ def extract_dimensions_blueprint(doc, view_src, ctx_src):
                 du = abs(du_raw)
                 dv = abs(dv_raw)
 
-                if du >= 0.85:
+                if du >= 0.998:
                     axis_mode = "H"
-                elif dv >= 0.85:
+                elif dv >= 0.998:
                     axis_mode = "V"
                 else:
                     axis_mode = "DIAG"
@@ -1074,12 +1085,33 @@ def extract_dimensions_blueprint(doc, view_src, ctx_src):
             for r, el, eid_val, rep, coord_1d, is_known in raw_ref_items:
                 if isinstance(el, DB.DetailCurve):
                     # Used by Diagonal Dimensions (microscopic helper lines at panel corners)
-                    bb_dc = el.get_BoundingBox(view_src)
-                    if bb_dc:
-                        mid_dc = (bb_dc.Min + bb_dc.Max) * 0.5
-                        u_dc = (mid_dc.DotProduct(vr) - ctx_src["min_u"]) / ctx_src["span_u"]
-                        v_dc = (mid_dc.DotProduct(vu) - ctx_src["min_v"]) / ctx_src["span_v"]
+                    # AND by H/V Dimensions snapping to 2D DetailCurve lines (e.g. LIGS TYPE B group lines in REO)
+                    mid_dc = None
+                    try:
+                        gc = el.GeometryCurve
+                        if gc and gc.IsBound:
+                            mid_dc = (gc.GetEndPoint(0) + gc.GetEndPoint(1)) * 0.5
+                    except Exception:
+                        mid_dc = None
+                    if mid_dc is None:
+                        bb_dc = el.get_BoundingBox(view_src)
+                        if bb_dc:
+                            mid_dc = (bb_dc.Min + bb_dc.Max) * 0.5
+                    if mid_dc is not None:
+                        u_dc_abs = mid_dc.DotProduct(vr)
+                        v_dc_abs = mid_dc.DotProduct(vu)
+                        u_dc = (u_dc_abs - ctx_src["min_u"]) / ctx_src["span_u"]
+                        v_dc = (v_dc_abs - ctx_src["min_v"]) / ctx_src["span_v"]
                         diag_corner_pts.append((u_dc, v_dc))
+                        if axis_mode in ("H", "V"):
+                            ref_specs.append({
+                                "kind": "DETAIL_CURVE",
+                                "u_norm": u_dc,
+                                "v_norm": v_dc,
+                                "coord_1d": coord_1d if (is_known and coord_1d is not None) else (
+                                    u_dc_abs if axis_mode == "H" else v_dc_abs
+                                ),
+                            })
                     continue
 
                 if eid_val == ctx_src["wall_id"] or isinstance(el, DB.Wall):
@@ -1184,6 +1216,14 @@ def extract_dimensions_blueprint(doc, view_src, ctx_src):
                     and len(sp["suffixes"]) == 1
                 )
 
+            # Fallback for Corner-to-Corner Diagonal Dimensions snapped directly to Wall vertices/edges instead of DetailCurves
+            if axis_mode == "DIAG" and len(diag_corner_pts) < 2 and len(raw_ref_items) == 2:
+                if all(isinstance(it[1], DB.Wall) for it in raw_ref_items):
+                    if (du_raw * dv_raw) >= 0.0:
+                        diag_corner_pts = [(0.0, 0.0), (1.0, 1.0)]
+                    else:
+                        diag_corner_pts = [(0.0, 1.0), (1.0, 0.0)]
+
             blueprints.append({
                 "dim_type": safe_getattr(dim, "DimensionType", None),
                 "axis_mode": axis_mode,
@@ -1214,6 +1254,37 @@ def recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_blueprints):
     base_u0 = front_pt.DotProduct(vr)
     base_v0 = front_pt.DotProduct(vu)
     inv_style = _get_invisible_line_style(doc)
+
+    # Pre-collect 2D DetailCurves in view_dst (including members inside 2D Detail Groups) for DETAIL_CURVE dimension refs
+    dst_detail_curves = []
+    try:
+        for ce in (
+            DB.FilteredElementCollector(doc, view_dst.Id)
+            .OfClass(DB.CurveElement)
+            .WhereElementIsNotElementType()
+            .ToElements()
+        ):
+            if not isinstance(ce, DB.DetailCurve):
+                continue
+            gc = ce.GeometryCurve
+            if not gc or not gc.IsBound or gc.Length < 0.01:
+                continue
+            ref_dc = getattr(gc, "Reference", None)
+            if not ref_dc:
+                continue
+            p0, p1_dc = gc.GetEndPoint(0), gc.GetEndPoint(1)
+            mid_dc = (p0 + p1_dc) * 0.5
+            c_dir = (p1_dc - p0).Normalize()
+            dst_detail_curves.append({
+                "elem": ce,
+                "ref": ref_dc,
+                "u_norm": (mid_dc.DotProduct(vr) - ctx_dst["min_u"]) / ctx_dst["span_u"],
+                "v_norm": (mid_dc.DotProduct(vu) - ctx_dst["min_v"]) / ctx_dst["span_v"],
+                "du": abs(c_dir.DotProduct(vr)),
+                "dv": abs(c_dir.DotProduct(vu)),
+            })
+    except Exception:
+        dst_detail_curves = []
 
     created_count = 0
 
@@ -1292,6 +1363,25 @@ def recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_blueprints):
                     ctx_dst, spec["role"], spec["norm_coord"], axis_mode, spec.get("stable_suffix", "")
                 )
                 _append_ref(r_wall)
+
+            elif spec["kind"] == "DETAIL_CURVE":
+                if dst_detail_curves:
+                    if axis_mode == "H":
+                        cands_dc = [dc for dc in dst_detail_curves if dc["dv"] >= 0.85]
+                        if cands_dc:
+                            best_dc = min(
+                                cands_dc,
+                                key=lambda dc: abs(dc["u_norm"] - spec["u_norm"]) * 3.0 + abs(dc["v_norm"] - spec["v_norm"]),
+                            )
+                            _append_ref(best_dc["ref"])
+                    elif axis_mode == "V":
+                        cands_dc = [dc for dc in dst_detail_curves if dc["du"] >= 0.85]
+                        if cands_dc:
+                            best_dc = min(
+                                cands_dc,
+                                key=lambda dc: abs(dc["v_norm"] - spec["v_norm"]) * 3.0 + abs(dc["u_norm"] - spec["u_norm"]),
+                            )
+                            _append_ref(best_dc["ref"])
 
             elif spec["kind"] == "FAMILY":
                 fname = spec["family_name"]
@@ -1415,18 +1505,18 @@ def recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_blueprints):
                 st.RollBack()
                 continue
 
-            # Rule #15: Dimension Normal Vector Translation (works on both 1-seg and multi-seg dims)
-            try:
-                cur_orig = _get_dim_line_point(new_dim)
-                if cur_orig:
-                    u_dim_vec = dim_line.Direction.Normalize()
-                    n_dim_vec = vd.CrossProduct(u_dim_vec).Normalize()
-                    delta_vec = p1 - cur_orig
-                    t_perp = n_dim_vec * delta_vec.DotProduct(n_dim_vec)
-                    if t_perp.GetLength() > 0.005:
-                        DB.ElementTransformUtils.MoveElement(doc, new_dim.Id, t_perp)
-            except Exception:
-                pass
+            # NOTE: doc.Create.NewDimension(view_dst, dim_line, ref_array) already places the dimension line
+            # directly on `dim_line` (p1 -> p2). Do NOT call MoveElement using unregenerated _get_dim_line_point(new_dim)
+            # because on newly synthesized views before regeneration, Curve.Origin can return local coordinates,
+            # which would double-add the view origin and shift the dimension away from the wall!
+            if any(
+                s.get("has_shift") or s.get("prefix") or s.get("suffix") or s.get("above") or s.get("below") or s.get("override")
+                for s in bp.get("seg_infos", [])
+            ):
+                try:
+                    doc.Regenerate()
+                except Exception:
+                    pass
 
             _apply_dim_texts_and_offsets(new_dim, bp["seg_infos"], vr, vu, measure_vec)
             st.Commit()
@@ -1840,8 +1930,44 @@ def recreate_tags_from_blueprint(doc, view_dst, ctx_dst, tag_bps):
 # ENGINE 4: 2D NOTES, SYMBOLS & LINES CLONER WITH 9-ZONE BOUNDING BOX ANCHOR
 # ==============================================================================
 
+def _collect_geom_pts_2d(geom_elem, pts_list):
+    if not geom_elem:
+        return
+    for g in geom_elem:
+        if isinstance(g, DB.GeometryInstance):
+            try:
+                _collect_geom_pts_2d(g.GetInstanceGeometry(), pts_list)
+            except Exception:
+                pass
+        elif isinstance(g, DB.Curve):
+            try:
+                pts_list.extend(list(g.Tessellate()))
+            except Exception:
+                pass
+        elif isinstance(g, DB.PolyLine):
+            try:
+                pts_list.extend(list(g.GetCoordinates()))
+            except Exception:
+                pass
+        elif isinstance(g, DB.Solid):
+            try:
+                for e in g.Edges:
+                    c = e.AsCurve()
+                    if c:
+                        pts_list.extend(list(c.Tessellate()))
+            except Exception:
+                pass
+        elif isinstance(g, DB.Point):
+            try:
+                pts_list.append(g.Coord)
+            except Exception:
+                pass
+
+
 def _get_2d_element_uv_bounds(doc, el, view, vr, vu):
-    """Computes exact 2D (u0, u1, v0, v1) bounds in (vr, vu) coordinates for a 2D element or Detail Group."""
+    """Computes exact rotation-invariant 2D (u0, u1, v0, v1) bounds in (vr, vu) coordinates
+    for a 2D element or Detail Group without World-AABB diagonal bloat on angled panels.
+    """
     if not el:
         return None
     if isinstance(el, DB.Group):
@@ -1870,6 +1996,35 @@ def _get_2d_element_uv_bounds(doc, el, view, vr, vu):
         except Exception:
             pass
 
+    if isinstance(el, DB.TextNote):
+        try:
+            pt = getattr(el, "Coord", None)
+            if pt:
+                u = pt.DotProduct(vr)
+                v = pt.DotProduct(vu)
+                return (u, u, v, v)
+        except Exception:
+            pass
+
+    if isinstance(el, DB.FamilyInstance):
+        pts = []
+        try:
+            loc = getattr(el, "Location", None)
+            if isinstance(loc, DB.LocationPoint) and loc.Point:
+                pts.append(loc.Point)
+            elif isinstance(loc, DB.LocationCurve) and loc.Curve:
+                pts.extend(list(loc.Curve.Tessellate()))
+            opt = DB.Options()
+            opt.View = view
+            opt.IncludeNonVisibleObjects = False
+            _collect_geom_pts_2d(el.get_Geometry(opt), pts)
+        except Exception:
+            pass
+        if pts:
+            us = [p.DotProduct(vr) for p in pts]
+            vs = [p.DotProduct(vu) for p in pts]
+            return (min(us), max(us), min(vs), max(vs))
+
     try:
         bb = el.get_BoundingBox(view)
         if bb:
@@ -1881,7 +2036,7 @@ def _get_2d_element_uv_bounds(doc, el, view, vr, vu):
                 DB.XYZ(bb.Min.X, bb.Min.Y, bb.Max.Z),
                 DB.XYZ(bb.Max.X, bb.Max.Y, bb.Min.Z),
                 DB.XYZ(bb.Min.X, bb.Max.Y, bb.Max.Z),
-                DB.XYZ(bb.Max.X, bb.Min.Y, bb.Max.Z),
+                DB.XYZ(bb.Max.X, bb.Min.Y, bb.Min.Z),
             ]
             us = [c.DotProduct(vr) for c in corners]
             vs = [c.DotProduct(vu) for c in corners]
@@ -2007,12 +2162,27 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
             "u_mid": 0.5 * (u0 + u1),
             "v_mid": 0.5 * (v0 + v1),
             "is_cg": is_cg_symbol,
+            "is_fam": isinstance(el, DB.FamilyInstance),
+            "is_group": isinstance(el, DB.Group),
         })
 
     src_center_u = (ctx_src["min_u"] + ctx_src["max_u"]) * 0.5
     src_center_v = (ctx_src["min_v"] + ctx_src["max_v"]) * 0.5
     dst_center_u = (ctx_dst["min_u"] + ctx_dst["max_u"]) * 0.5
     dst_center_v = (ctx_dst["min_v"] + ctx_dst["max_v"]) * 0.5
+
+    # Build internal wall step/corbel face anchors (e.g. column corbel faces 38:SURFACE, 33:SURFACE)
+    v_step_anchors = [(ctx_src["min_v"], ctx_dst["min_v"]), (ctx_src["max_v"], ctx_dst["max_v"])]
+    wb_s = ctx_src.get("wall_bounds")
+    wb_d = ctx_dst.get("wall_bounds")
+    if wb_s and wb_d and wb_s.get("v_faces") and wb_d.get("v_faces"):
+        d_v_by_suf = {f[4]: f[2] for f in wb_d["v_faces"] if len(f) >= 5 and f[4]}
+        for f_s in wb_s["v_faces"]:
+            if len(f_s) >= 5 and f_s[4] in d_v_by_suf:
+                vs_val = f_s[2]
+                vd_val = d_v_by_suf[f_s[4]]
+                if (ctx_src["min_v"] + 0.05) < vs_val < (ctx_src["max_v"] - 0.05):
+                    v_step_anchors.append((vs_val, vd_val))
 
     st = DB.SubTransaction(doc)
     try:
@@ -2070,18 +2240,22 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
         clusters = []
         touch_tol = 0.15
 
+        def _is_solo_anchor(idx):
+            b = src_bounds[idx]
+            return b["is_cg"] or b["is_fam"] or b["is_group"]
+
         for i in range(n_items):
             if visited[i]:
                 continue
             visited[i] = True
             comp = [i]
-            if not src_bounds[i]["is_cg"]:
+            if not _is_solo_anchor(i):
                 queue = [i]
                 while queue:
                     cur = queue.pop(0)
                     b_cur = src_bounds[cur]
                     for j in range(n_items):
-                        if visited[j] or src_bounds[j]["is_cg"]:
+                        if visited[j] or _is_solo_anchor(j):
                             continue
                         b_j = src_bounds[j]
                         if (
@@ -2120,7 +2294,10 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
                 else:
                     target_u = dst_center_u + (u_s - src_center_u)
 
-                if v_s >= ctx_src["max_v"] - ctx_src["span_v"] * 0.25:
+                if len(v_step_anchors) > 2:
+                    best_vs, best_vd = min(v_step_anchors, key=lambda pair: abs(v_s - pair[0]))
+                    target_v = best_vd + (v_s - best_vs)
+                elif v_s >= ctx_src["max_v"] - ctx_src["span_v"] * 0.25:
                     target_v = ctx_dst["max_v"] + (v_s - ctx_src["max_v"])
                 elif v_s <= ctx_src["min_v"] + ctx_src["span_v"] * 0.25:
                     target_v = ctx_dst["min_v"] + (v_s - ctx_src["min_v"])
@@ -3167,6 +3344,66 @@ def pair_and_sync_sheet_views(doc, sheet_src, sheet_dst, sync_viewports=True, ta
     return paired_views
 
 
+def resync_sheet_viewport_positions(doc, sheet_src, sheet_dst, view_pairs=None):
+    """Re-syncs Viewport BoxCenter, LabelOffset & LabelLineLength on `sheet_dst` AFTER all 2D annotations
+    (Dimensions, Tags, Spot Elevations, 2D Details) have been cloned into the views, ensuring annotation
+    bounding box changes never shift the Viewport or its Title on the Sheet.
+    """
+    if not sheet_src or not sheet_dst:
+        return
+    try:
+        doc.Regenerate()
+    except Exception:
+        pass
+
+    vp_by_vid_src = {}
+    for vpid in sheet_src.GetAllViewports():
+        vp = doc.GetElement(vpid)
+        if vp:
+            vp_by_vid_src[get_id_val(vp.ViewId)] = vp
+
+    vp_by_vid_dst = {}
+    for vpid in sheet_dst.GetAllViewports():
+        vp = doc.GetElement(vpid)
+        if vp:
+            vp_by_vid_dst[get_id_val(vp.ViewId)] = vp
+
+    pairs_to_sync = []
+    if view_pairs:
+        for v_s, v_d in view_pairs:
+            vp_s = vp_by_vid_src.get(get_id_val(v_s.Id))
+            vp_d = vp_by_vid_dst.get(get_id_val(v_d.Id))
+            if vp_s and vp_d:
+                pairs_to_sync.append((vp_s, vp_d))
+
+    # Also include Legend viewports shared between sheet_src and sheet_dst
+    for vid_val, vp_s in vp_by_vid_src.items():
+        if vid_val in vp_by_vid_dst:
+            vp_d = vp_by_vid_dst[vid_val]
+            if (vp_s, vp_d) not in pairs_to_sync:
+                pairs_to_sync.append((vp_s, vp_d))
+
+    st = DB.SubTransaction(doc)
+    try:
+        st.Start()
+        for vp_s, vp_d in pairs_to_sync:
+            try:
+                vp_d.SetBoxCenter(vp_s.GetBoxCenter())
+            except Exception:
+                pass
+            try:
+                if hasattr(vp_s, "LabelOffset") and hasattr(vp_d, "LabelOffset"):
+                    vp_d.LabelOffset = vp_s.LabelOffset
+                if hasattr(vp_s, "LabelLineLength") and hasattr(vp_d, "LabelLineLength"):
+                    vp_d.LabelLineLength = vp_s.LabelLineLength
+            except Exception:
+                pass
+        st.Commit()
+    except Exception:
+        if st.HasStarted():
+            st.RollBack()
+
+
 def clone_single_view_pair(doc, view_src, view_dst, options):
     stats = {"dims": 0, "spots": 0, "tags": 0, "details_2d": 0}
     if get_id_val(view_src.Id) == get_id_val(view_dst.Id):
@@ -3558,6 +3795,10 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                         total_tags += st["tags"]
                         total_2d += st["details_2d"]
                         processed_views += 1
+                    if options["sync_viewports"]:
+                        sh_dst = find_existing_sheet_for_assembly(doc, target_asm)
+                        if sh_dst:
+                            resync_sheet_viewport_positions(doc, sheet_src, sh_dst, view_pairs)
 
             elif mode == "SHEET":
                 sheet_src = src_item.Element
@@ -3572,6 +3813,8 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                         total_tags += st["tags"]
                         total_2d += st["details_2d"]
                         processed_views += 1
+                    if options["sync_viewports"]:
+                        resync_sheet_viewport_positions(doc, sheet_src, sheet_dst, view_pairs)
 
             else:
                 view_src = src_item.Element
