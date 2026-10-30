@@ -39,6 +39,7 @@ from Autodesk.Revit.DB import (
     HostObjectUtils,
     ShellLayerType,
     Element,
+    ViewSheet,
 )
 from Autodesk.Revit.UI import TaskDialog
 from Autodesk.Revit.UI.Selection import ObjectType, ISelectionFilter
@@ -143,32 +144,37 @@ class PropSelectionFilter(ISelectionFilter):
 
 
 def get_prop_foot_reference(prop):
-    """Lấy reference plane tại chân cây chống (WeakReference :1023:SURFACE hoặc :1027:LINEAR)"""
+    """
+    Lấy reference plane tại chân cây chống (mặt phẳng song song với mép tường/Grid song song).
+    Hỗ trợ cả Family V2 (:653:SURFACE, :652:SURFACE, :646:SURFACE, :17:LINEAR, :14:LINEAR)
+    và Family V3 (:1023:SURFACE, :1027:LINEAR).
+    """
     for r in prop.GetReferences(FamilyInstanceReferenceType.WeakReference):
         stable = r.ConvertToStableRepresentation(doc)
-        if "1023:SURFACE" in stable:
+        if "1023:SURFACE" in stable or "653:SURFACE" in stable or "652:SURFACE" in stable:
             return r
 
     for r in prop.GetReferences(FamilyInstanceReferenceType.WeakReference):
         stable = r.ConvertToStableRepresentation(doc)
-        if "1027:LINEAR" in stable:
+        if "1027:LINEAR" in stable or "17:LINEAR" in stable or "14:LINEAR" in stable:
             return r
 
-    for rtype in [
-        FamilyInstanceReferenceType.CenterLeftRight,
-        FamilyInstanceReferenceType.CenterFrontBack,
-        FamilyInstanceReferenceType.StrongReference,
-    ]:
-        refs = prop.GetReferences(rtype)
-        if refs and len(refs) > 0:
-            return refs[0]
+    for r in prop.GetReferences(FamilyInstanceReferenceType.WeakReference):
+        stable = r.ConvertToStableRepresentation(doc)
+        if "646:SURFACE" in stable or "647:SURFACE" in stable:
+            return r
+
+    # Fallback an toàn: CenterFrontBack
+    refs = prop.GetReferences(FamilyInstanceReferenceType.CenterFrontBack)
+    if refs and len(refs) > 0:
+        return refs[0]
     return None
 
 
 def get_prop_wall_reference(prop):
     """
     Lấy reference plane cây chống song song với Grid cắt ngang (chuỗi Base Line dọc tường).
-    Family HPCE_FERRULE-PROP W BRACING_V3 sử dụng CenterFrontBack (:4:SURFACE).
+    Hỗ trợ CenterFrontBack (:4:SURFACE), WeakReference :16:LINEAR, :11:LINEAR, :1027:LINEAR.
     """
     refs = prop.GetReferences(FamilyInstanceReferenceType.CenterFrontBack)
     if refs and len(refs) > 0:
@@ -176,7 +182,12 @@ def get_prop_wall_reference(prop):
 
     for r in prop.GetReferences(FamilyInstanceReferenceType.WeakReference):
         stable = r.ConvertToStableRepresentation(doc)
-        if "4:SURFACE" in stable or "1027:LINEAR" in stable:
+        if (
+            "4:SURFACE" in stable
+            or "16:LINEAR" in stable
+            or "11:LINEAR" in stable
+            or "1027:LINEAR" in stable
+        ):
             return r
 
     for rtype in [
@@ -309,6 +320,26 @@ class DimBracingUI(WPFWindow):
 
 def run():
     active_view = doc.ActiveView
+    if active_view and (
+        active_view.ViewType == revit.DB.ViewType.DrawingSheet
+        or isinstance(active_view, ViewSheet)
+    ):
+        plan_views = []
+        for vpid in active_view.GetAllViewports():
+            vp = doc.GetElement(vpid)
+            v = doc.GetElement(vp.ViewId)
+            if v and v.ViewType in [
+                revit.DB.ViewType.FloorPlan,
+                revit.DB.ViewType.EngineeringPlan,
+                revit.DB.ViewType.CeilingPlan,
+            ]:
+                plan_views.append(v)
+        if len(plan_views) == 1:
+            active_view = plan_views[0]
+        elif len(plan_views) > 1:
+            bracing_plans = [v for v in plan_views if "BRACING" in v.Name.upper()]
+            active_view = bracing_plans[0] if bracing_plans else plan_views[0]
+
     if not active_view or active_view.ViewType not in [
         revit.DB.ViewType.FloorPlan,
         revit.DB.ViewType.EngineeringPlan,
