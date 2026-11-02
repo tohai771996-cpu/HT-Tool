@@ -317,9 +317,12 @@ def get_wall_boundary_edges(wall, view):
                         if suf and suf not in rep_map:
                             rep_map[suf] = {"u": u_f, "v": v_f, "ref": fref, "kind": "FACE", "normal": n}
                             all_planar_faces.append((face, fref, n, origin))
-                            if abs(abs(n.DotProduct(view_right)) - 1.0) < 0.05:
+                            # Strictly orthogonal faces only (dot >= 0.9999, i.e. < 0.8 deg tilt).
+                            # Tilted bevel/chamfer faces (e.g. 15 deg recess with dot ~ 0.96) cannot be combined
+                            # with orthogonal wall faces in Revit Linear Dimensions and would cause invalid ref errors.
+                            if abs(abs(n.DotProduct(view_right)) - 1.0) < 1e-4:
                                 u_faces.append((face, fref, u_f, origin, suf))
-                            elif abs(abs(n.DotProduct(view_up)) - 1.0) < 0.05:
+                            elif abs(abs(n.DotProduct(view_up)) - 1.0) < 1e-4:
                                 v_faces.append((face, fref, v_f, origin, suf))
 
                 for e in obj.Edges:
@@ -761,16 +764,12 @@ def resolve_wall_ref(ctx_dst, role, norm_coord, axis_mode, stable_suffix=""):
             return wb.get("right_ref")
         else:
             target_u = ctx_dst["min_u"] + norm_coord * ctx_dst["span_u"]
-            if stable_suffix and stable_suffix in rep_map:
-                entry = rep_map[stable_suffix]
-                if abs(entry["u"] - target_u) <= max(0.25, ctx_dst["span_u"] * 0.20):
-                    return entry["ref"]
             cands = []
             for e in wb.get("vert_edges", []):
-                if (ctx_dst["min_u"] + 0.04) < e[2] < (ctx_dst["max_u"] - 0.04):
+                if (ctx_dst["min_u"] + 0.005) < e[2] < (ctx_dst["max_u"] - 0.005):
                     cands.append((e[2], e[1]))
             for f in wb.get("u_faces", []):
-                if (ctx_dst["min_u"] + 0.04) < f[2] < (ctx_dst["max_u"] - 0.04):
+                if (ctx_dst["min_u"] + 0.005) < f[2] < (ctx_dst["max_u"] - 0.005):
                     cands.append((f[2], f[1]))
             if cands:
                 best = min(cands, key=lambda x: abs(x[0] - target_u))
@@ -783,16 +782,12 @@ def resolve_wall_ref(ctx_dst, role, norm_coord, axis_mode, stable_suffix=""):
             return wb.get("top_ref")
         else:
             target_v = ctx_dst["min_v"] + norm_coord * ctx_dst["span_v"]
-            if stable_suffix and stable_suffix in rep_map:
-                entry = rep_map[stable_suffix]
-                if abs(entry["v"] - target_v) <= max(0.25, ctx_dst["span_v"] * 0.20):
-                    return entry["ref"]
             cands = []
             for e in wb.get("horiz_edges", []):
-                if (ctx_dst["min_v"] + 0.04) < e[2] < (ctx_dst["max_v"] - 0.04):
+                if (ctx_dst["min_v"] + 0.005) < e[2] < (ctx_dst["max_v"] - 0.005):
                     cands.append((e[2], e[1]))
             for f in wb.get("v_faces", []):
-                if (ctx_dst["min_v"] + 0.04) < f[2] < (ctx_dst["max_v"] - 0.04):
+                if (ctx_dst["min_v"] + 0.005) < f[2] < (ctx_dst["max_v"] - 0.005):
                     cands.append((f[2], f[1]))
             if cands:
                 best = min(cands, key=lambda x: abs(x[0] - target_v))
@@ -1130,9 +1125,9 @@ def extract_dimensions_blueprint(doc, view_src, ctx_src):
                             # Ghost CUT_EDGE reference -> skip it
                             continue
 
-                    if abs(coord_1d - min_c) <= 0.12:
+                    if abs(coord_1d - min_c) <= 0.015:
                         role = "WALL_MIN"
-                    elif abs(coord_1d - max_c) <= 0.12:
+                    elif abs(coord_1d - max_c) <= 0.015:
                         role = "WALL_MAX"
                     else:
                         role = "WALL_INTERNAL"
@@ -1356,6 +1351,8 @@ def recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_blueprints):
                 ref_array.Append(r)
 
         expanded_families_done = set()
+        had_family_specs = any(s.get("kind") == "FAMILY" for s in ref_specs)
+        resolved_family_count = 0
 
         for spec in ref_specs:
             if spec["kind"] == "WALL":
@@ -1391,15 +1388,22 @@ def recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_blueprints):
                     # Fallback if a 2D line family (like HPCE_Chamfer 12x3) at wall boundary wasn't found
                     if axis_mode == "V" and (spec["v_norm"] >= 0.92 or spec["v_norm"] <= 0.08):
                         fallback_role = "WALL_MAX" if spec["v_norm"] >= 0.92 else "WALL_MIN"
-                        _append_ref(resolve_wall_ref(ctx_dst, fallback_role, spec["v_norm"], "V"))
+                        r_fb = resolve_wall_ref(ctx_dst, fallback_role, spec["v_norm"], "V")
+                        if r_fb is not None:
+                            resolved_family_count += 1
+                            _append_ref(r_fb)
                     continue
 
                 if axis_mode == "H":
                     band_fams = [tf for tf in target_fams if abs(tf["v_norm"] - spec["v_norm"]) <= 0.25]
-                else:
+                elif axis_mode == "V":
                     band_fams = [tf for tf in target_fams if abs(tf["u_norm"] - spec["u_norm"]) <= 0.25]
-                if not band_fams:
+                else:
                     band_fams = target_fams
+
+                # Do NOT fall back to a perpendicular/distant band (e.g. top-edge lifters when dimensioning side lifters)
+                if not band_fams:
+                    continue
 
                 # Only expand across band_fams if the template dimension expanded the full band AND target count differs
                 should_expand = (
@@ -1418,7 +1422,9 @@ def recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_blueprints):
                                 axis_mode if axis_mode != "DIAG" else "H",
                                 ctx_dst["min_v"], ctx_dst["max_v"]
                             )
-                            _append_ref(r_fam)
+                            if r_fam is not None:
+                                resolved_family_count += 1
+                                _append_ref(r_fam)
                 else:
                     best_tf = min(
                         band_fams,
@@ -1430,7 +1436,12 @@ def recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_blueprints):
                             axis_mode if axis_mode != "DIAG" else "H",
                             ctx_dst["min_v"], ctx_dst["max_v"]
                         )
-                        _append_ref(r_fam)
+                        if r_fam is not None:
+                            resolved_family_count += 1
+                            _append_ref(r_fam)
+
+        if had_family_specs and resolved_family_count == 0:
+            continue
 
         if ref_array.Size < 2:
             continue
@@ -1509,14 +1520,15 @@ def recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_blueprints):
             # directly on `dim_line` (p1 -> p2). Do NOT call MoveElement using unregenerated _get_dim_line_point(new_dim)
             # because on newly synthesized views before regeneration, Curve.Origin can return local coordinates,
             # which would double-add the view origin and shift the dimension away from the wall!
-            if any(
-                s.get("has_shift") or s.get("prefix") or s.get("suffix") or s.get("above") or s.get("below") or s.get("override")
-                for s in bp.get("seg_infos", [])
-            ):
-                try:
-                    doc.Regenerate()
-                except Exception:
-                    pass
+            try:
+                doc.Regenerate()
+            except Exception:
+                st.RollBack()
+                continue
+
+            if not new_dim.IsValidObject or doc.GetElement(new_dim.Id) is None:
+                st.RollBack()
+                continue
 
             _apply_dim_texts_and_offsets(new_dim, bp["seg_infos"], vr, vu, measure_vec)
             st.Commit()
@@ -3776,9 +3788,40 @@ class CloneShopDrawingWindow(forms.WPFWindow):
         total_2d = 0
         processed_views = 0
 
+        class SilentFailuresPreprocessor(DB.IFailuresPreprocessor):
+            def PreprocessFailures(self, failuresAccessor):
+                try:
+                    for f in failuresAccessor.GetFailureMessages():
+                        sev = f.GetSeverity()
+                        if sev == DB.FailureSeverity.Warning:
+                            failuresAccessor.DeleteWarning(f)
+                        elif sev == DB.FailureSeverity.Error:
+                            try:
+                                fail_ids = f.GetFailingElementIds()
+                                if fail_ids and fail_ids.Count > 0:
+                                    failuresAccessor.DeleteElements(fail_ids)
+                                    continue
+                            except Exception:
+                                pass
+                            try:
+                                if f.HasResolutions():
+                                    failuresAccessor.ResolveFailure(f)
+                            except Exception:
+                                pass
+                    return DB.FailureProcessingResult.Continue
+                except Exception:
+                    return DB.FailureProcessingResult.Continue
+
         t = DB.Transaction(doc, "HPCE - Clone Precast Shop Drawing A-Z")
         try:
             t.Start()
+            try:
+                fho = t.GetFailureHandlingOptions()
+                fho.SetFailuresPreprocessor(SilentFailuresPreprocessor())
+                fho.SetClearAfterRollback(True)
+                t.SetFailureHandlingOptions(fho)
+            except Exception:
+                pass
 
             if mode == "ASSEMBLY":
                 sheet_src = src_item.Element
