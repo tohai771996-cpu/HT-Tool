@@ -351,7 +351,8 @@ def get_wall_boundary_edges(wall, view):
                         rep_map[suf] = {"u": u_e, "v": v_e, "ref": eref, "kind": "EDGE", "vec": vec}
 
                     # Only collect primary view geometry edges on the first pass (view_arg == view, inc_non_vis == False)
-                    if view_arg is not None and not inc_non_vis:
+                    # Exclude synthetic :CUT_EDGE references which have inverted/ambiguous direction vectors in Revit NewDimension
+                    if view_arg is not None and not inc_non_vis and "CUT_EDGE" not in suf.upper():
                         # Edges parallel to view_up OR parallel to view_dir (corner lines in section views) measure U
                         if abs(abs(vec.DotProduct(view_up)) - 1.0) < 0.03 or abs(abs(vec.DotProduct(view_dir)) - 1.0) < 0.03:
                             vert_edges_all.append((c, eref, u_e, mid_pt, dot_front, suf))
@@ -765,15 +766,15 @@ def resolve_wall_ref(ctx_dst, role, norm_coord, axis_mode, stable_suffix=""):
         else:
             target_u = ctx_dst["min_u"] + norm_coord * ctx_dst["span_u"]
             cands = []
-            for e in wb.get("vert_edges", []):
-                if (ctx_dst["min_u"] + 0.005) < e[2] < (ctx_dst["max_u"] - 0.005):
-                    cands.append((e[2], e[1]))
             for f in wb.get("u_faces", []):
                 if (ctx_dst["min_u"] + 0.005) < f[2] < (ctx_dst["max_u"] - 0.005):
-                    cands.append((f[2], f[1]))
+                    cands.append((f[2], 0, f[1]))
+            for e in wb.get("vert_edges", []):
+                if (ctx_dst["min_u"] + 0.005) < e[2] < (ctx_dst["max_u"] - 0.005):
+                    cands.append((e[2], 1, e[1]))
             if cands:
-                best = min(cands, key=lambda x: abs(x[0] - target_u))
-                return best[1]
+                best = min(cands, key=lambda x: (round(abs(x[0] - target_u), 2), x[1]))
+                return best[2]
             return None
     else:
         if role == "WALL_MIN":
@@ -783,15 +784,15 @@ def resolve_wall_ref(ctx_dst, role, norm_coord, axis_mode, stable_suffix=""):
         else:
             target_v = ctx_dst["min_v"] + norm_coord * ctx_dst["span_v"]
             cands = []
-            for e in wb.get("horiz_edges", []):
-                if (ctx_dst["min_v"] + 0.005) < e[2] < (ctx_dst["max_v"] - 0.005):
-                    cands.append((e[2], e[1]))
             for f in wb.get("v_faces", []):
                 if (ctx_dst["min_v"] + 0.005) < f[2] < (ctx_dst["max_v"] - 0.005):
-                    cands.append((f[2], f[1]))
+                    cands.append((f[2], 0, f[1]))
+            for e in wb.get("horiz_edges", []):
+                if (ctx_dst["min_v"] + 0.005) < e[2] < (ctx_dst["max_v"] - 0.005):
+                    cands.append((e[2], 1, e[1]))
             if cands:
-                best = min(cands, key=lambda x: abs(x[0] - target_v))
-                return best[1]
+                best = min(cands, key=lambda x: (round(abs(x[0] - target_v), 2), x[1]))
+                return best[2]
             return None
 
 
@@ -1139,6 +1140,46 @@ def extract_dimensions_blueprint(doc, view_src, ctx_src):
                         "coord_1d": coord_1d,
                         "stable_suffix": wall_suf,
                     })
+
+                elif isinstance(el, DB.FilledRegion):
+                    # When a dimension reference in a section view snaps to a FilledRegion edge on the concrete step/rebate,
+                    # match its witness line coordinate and resolve it to the underlying wall step/edge on the destination panel.
+                    fr_coord = None
+                    try:
+                        measure_vec = vr if axis_mode == "H" else vu
+                        fr_pts = []
+                        for loop in el.GetBoundaries():
+                            for bc in loop:
+                                p0, p1 = bc.GetEndPoint(0), bc.GetEndPoint(1)
+                                c0, c1 = p0.DotProduct(measure_vec), p1.DotProduct(measure_vec)
+                                if abs(c0 - c1) < 0.005:
+                                    fr_pts.append(0.5 * (c0 + c1))
+                        if fr_pts and unique_seg_pts:
+                            uncovered = [
+                                sp for sp in unique_seg_pts
+                                if all(abs(sp - kc) > 0.015 for kc in known_coords)
+                            ]
+                            search_pts = uncovered if uncovered else unique_seg_pts
+                            best_fr = min(fr_pts, key=lambda fp: min(abs(fp - sp) for sp in search_pts))
+                            fr_coord = best_fr
+                            known_coords.append(fr_coord)
+                    except Exception:
+                        fr_coord = None
+
+                    if fr_coord is not None and (min_c - 0.02) <= fr_coord <= (max_c + 0.02):
+                        if abs(fr_coord - min_c) <= 0.015:
+                            role = "WALL_MIN"
+                        elif abs(fr_coord - max_c) <= 0.015:
+                            role = "WALL_MAX"
+                        else:
+                            role = "WALL_INTERNAL"
+                        ref_specs.append({
+                            "kind": "WALL",
+                            "role": role,
+                            "norm_coord": (fr_coord - min_c) / span_c,
+                            "coord_1d": fr_coord,
+                            "stable_suffix": "",
+                        })
 
                 elif isinstance(el, DB.FamilyInstance):
                     finfo = ctx_src["fam_by_id"].get(eid_val) or get_element_2d_info(el, view_src)
@@ -1640,6 +1681,8 @@ def extract_spot_elevations_blueprint(doc, view_src, ctx_src):
             u_o = orig.DotProduct(vr)
             v_o = orig.DotProduct(vu)
 
+            u_norm = max(0.0, min(1.0, (u_o - ctx_src["min_u"]) / ctx_src["span_u"]))
+            v_norm = max(0.0, min(1.0, (v_o - ctx_src["min_v"]) / ctx_src["span_v"]))
             is_top = abs(v_o - ctx_src["max_v"]) <= abs(v_o - ctx_src["min_v"])
             is_left = abs(u_o - ctx_src["min_u"]) <= abs(u_o - ctx_src["max_u"])
 
@@ -1652,13 +1695,43 @@ def extract_spot_elevations_blueprint(doc, view_src, ctx_src):
             except Exception:
                 pass
 
+            du_end, dv_end = du_head, dv_head
+            try:
+                lp = getattr(sp, "LeaderEndPosition", None)
+                if lp:
+                    du_end = lp.DotProduct(vr) - u_o
+                    dv_end = lp.DotProduct(vu) - v_o
+            except Exception:
+                pass
+
+            du_bend, dv_bend = du_end * 0.6, dv_end
+            try:
+                shp = getattr(sp, "LeaderShoulderPosition", None)
+                if shp:
+                    du_bend = shp.DotProduct(vr) - u_o
+                    dv_bend = shp.DotProduct(vu) - v_o
+            except Exception:
+                pass
+
             spot_bps.append({
                 "spot_type": safe_getattr(sp, "SpotDimensionType", None),
+                "u_norm": u_norm,
+                "v_norm": v_norm,
+                "v_off_top": v_o - ctx_src["max_v"],
+                "v_off_bot": v_o - ctx_src["min_v"],
                 "is_top": is_top,
                 "is_left": is_left,
                 "du_head": du_head,
                 "dv_head": dv_head,
+                "du_end": du_end,
+                "dv_end": dv_end,
+                "du_bend": du_bend,
+                "dv_bend": dv_bend,
                 "has_leader": safe_getattr(sp, "HasLeader", True),
+                "prefix": safe_getattr(sp, "Prefix", None),
+                "suffix": safe_getattr(sp, "Suffix", None),
+                "above": safe_getattr(sp, "Above", None),
+                "below": safe_getattr(sp, "Below", None),
             })
         except Exception:
             continue
@@ -1678,29 +1751,89 @@ def recreate_spot_elevations(doc, view_dst, ctx_dst, spot_bps):
 
     count = 0
     for sbp in spot_bps:
-        ref = wb["top_ref"] if sbp["is_top"] else wb["bottom_ref"]
-        if not ref:
-            continue
-        u_corner = ctx_dst["min_u"] if sbp["is_left"] else ctx_dst["max_u"]
-        v_corner = ctx_dst["max_v"] if sbp["is_top"] else ctx_dst["min_v"]
+        u_norm = sbp.get("u_norm", 0.0 if sbp["is_left"] else 1.0)
+        target_u = ctx_dst["min_u"] + u_norm * ctx_dst["span_u"]
+        if sbp["is_top"] and "v_off_top" in sbp:
+            target_v = ctx_dst["max_v"] + sbp["v_off_top"]
+        elif not sbp["is_top"] and "v_off_bot" in sbp:
+            target_v = ctx_dst["min_v"] + sbp["v_off_bot"]
+        else:
+            v_norm = sbp.get("v_norm", 1.0 if sbp["is_top"] else 0.0)
+            target_v = ctx_dst["min_v"] + v_norm * ctx_dst["span_v"]
 
-        origin_pt = front_pt + vr * (u_corner - base_u0) + vu * (v_corner - base_v0)
-        bend_pt = origin_pt + vr * (sbp["du_head"] * 0.6) + vu * sbp["dv_head"]
-        end_pt = origin_pt + vr * sbp["du_head"] + vu * sbp["dv_head"]
+        cands = []
+        for f in wb.get("v_faces", []):
+            cands.append((abs(f[2] - target_v), 0, 0.0, f[2], f[1]))
+        for e in wb.get("horiz_edges", []):
+            u_dist = 0.0
+            try:
+                c_e = e[0]
+                u0_e = c_e.GetEndPoint(0).DotProduct(vr)
+                u1_e = c_e.GetEndPoint(1).DotProduct(vr)
+                umin_e, umax_e = min(u0_e, u1_e), max(u0_e, u1_e)
+                if target_u < umin_e:
+                    u_dist = umin_e - target_u
+                elif target_u > umax_e:
+                    u_dist = target_u - umax_e
+            except Exception:
+                u_dist = 0.0
+            cands.append((abs(e[2] - target_v), 1, u_dist, e[2], e[1]))
+        fallback_ref = wb["top_ref"] if sbp["is_top"] else wb["bottom_ref"]
+        fallback_v = ctx_dst["max_v"] if sbp["is_top"] else ctx_dst["min_v"]
+        if fallback_ref:
+            cands.append((abs(fallback_v - target_v) + 0.001, 2, 0.0, fallback_v, fallback_ref))
+        cands.sort(key=lambda x: (round(x[0], 3), x[1], round(x[2], 3)))
 
-        st = DB.SubTransaction(doc)
-        try:
-            st.Start()
-            sp_new = doc.Create.NewSpotElevation(
-                view_dst, ref, origin_pt, bend_pt, end_pt, origin_pt, sbp["has_leader"]
-            )
-            if sp_new and sbp["spot_type"]:
-                sp_new.SpotDimensionType = sbp["spot_type"]
-            st.Commit()
-            count += 1
-        except Exception:
-            if st.HasStarted():
-                st.RollBack()
+        u_tries = [
+            target_u,
+            ctx_dst["min_u"] if sbp["is_left"] else ctx_dst["max_u"],
+            ctx_dst["min_u"] + 0.02 if sbp["is_left"] else ctx_dst["max_u"] - 0.02,
+            0.5 * (ctx_dst["min_u"] + ctx_dst["max_u"]),
+        ]
+
+        created = False
+        for _, _, _, v_c, ref in cands[:8]:
+            if not ref:
+                continue
+            for u_try in u_tries:
+                origin_pt = front_pt + vr * (u_try - base_u0) + vu * (v_c - base_v0)
+                du_b = sbp.get("du_bend", sbp["du_head"] * 0.6)
+                dv_b = sbp.get("dv_bend", sbp["dv_head"])
+                du_e = sbp.get("du_end", sbp["du_head"])
+                dv_e = sbp.get("dv_end", sbp["dv_head"])
+                bend_pt = origin_pt + vr * du_b + vu * dv_b
+                end_pt = origin_pt + vr * du_e + vu * dv_e
+
+                st = DB.SubTransaction(doc)
+                try:
+                    st.Start()
+                    sp_new = doc.Create.NewSpotElevation(
+                        view_dst, ref, origin_pt, bend_pt, end_pt, origin_pt, sbp["has_leader"]
+                    )
+                    if sp_new:
+                        if sbp["spot_type"]:
+                            try:
+                                sp_new.SpotDimensionType = sbp["spot_type"]
+                            except Exception:
+                                pass
+                        for attr, key in (("Prefix", "prefix"), ("Suffix", "suffix"), ("Above", "above"), ("Below", "below")):
+                            val = sbp.get(key)
+                            if val:
+                                try:
+                                    setattr(sp_new, attr, val)
+                                except Exception:
+                                    pass
+                        st.Commit()
+                        count += 1
+                        created = True
+                        break
+                    else:
+                        st.RollBack()
+                except Exception:
+                    if st.HasStarted():
+                        st.RollBack()
+            if created:
+                break
     return count
 
 
@@ -2008,6 +2141,19 @@ def _get_2d_element_uv_bounds(doc, el, view, vr, vu):
         except Exception:
             pass
 
+    if isinstance(el, DB.FilledRegion):
+        pts = []
+        try:
+            for loop in el.GetBoundaries():
+                for bc in loop:
+                    pts.extend(list(bc.Tessellate()))
+        except Exception:
+            pass
+        if pts:
+            us = [p.DotProduct(vr) for p in pts]
+            vs = [p.DotProduct(vu) for p in pts]
+            return (min(us), max(us), min(vs), max(vs))
+
     if isinstance(el, DB.TextNote):
         try:
             pt = getattr(el, "Coord", None)
@@ -2059,8 +2205,12 @@ def _get_2d_element_uv_bounds(doc, el, view, vr, vu):
 
 
 def _extract_first_line_angle(doc, el, vr, vu):
-    """Finds the first Line DetailCurve inside `el` (or inside `el.GetMemberIds()` if `el` is a Group)
-    and returns `(member_idx, angle_rad)` where `member_idx` is -1 for standalone DetailCurve or >= 0 for Group member.
+    """Finds an in-plane orientation angle in (vr, vu) for a 2D element (`DetailCurve`, `Group`, `FamilyInstance`, or `FilledRegion`)
+    and returns `(member_idx, angle_rad)` where:
+      - `member_idx == -1`: standalone `DetailCurve`
+      - `member_idx >= 0`: `DetailCurve` member inside `DB.Group`
+      - `member_idx == -2`: `DB.FamilyInstance` (`LocationCurve` or `HandOrientation`)
+      - `member_idx == -3`: `DB.FilledRegion` (first boundary segment)
     """
     if isinstance(el, DB.DetailCurve):
         try:
@@ -2080,6 +2230,27 @@ def _extract_first_line_angle(doc, el, vr, vu):
                     if isinstance(gc, DB.Line) and gc.Length >= 0.02:
                         d = (gc.GetEndPoint(1) - gc.GetEndPoint(0)).Normalize()
                         return (m_idx, math.atan2(d.DotProduct(vu), d.DotProduct(vr)))
+        except Exception:
+            pass
+    elif isinstance(el, DB.FamilyInstance):
+        try:
+            loc = getattr(el, "Location", None)
+            if isinstance(loc, DB.LocationCurve) and isinstance(loc.Curve, DB.Line) and loc.Curve.Length >= 0.02:
+                d = (loc.Curve.GetEndPoint(1) - loc.Curve.GetEndPoint(0)).Normalize()
+                return (-2, math.atan2(d.DotProduct(vu), d.DotProduct(vr)))
+            hand = getattr(el, "HandOrientation", None)
+            if hand is not None and (abs(hand.DotProduct(vr)) + abs(hand.DotProduct(vu))) > 0.1:
+                return (-2, math.atan2(hand.DotProduct(vu), hand.DotProduct(vr)))
+        except Exception:
+            pass
+    elif isinstance(el, DB.FilledRegion):
+        try:
+            for loop in el.GetBoundaries():
+                for bc in loop:
+                    p0, p1 = bc.GetEndPoint(0), bc.GetEndPoint(1)
+                    if p0.DistanceTo(p1) >= 0.01:
+                        d = (p1 - p0).Normalize()
+                        return (-3, math.atan2(d.DotProduct(vu), d.DotProduct(vr)))
         except Exception:
             pass
     return (None, None)
@@ -2176,6 +2347,7 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
             "is_cg": is_cg_symbol,
             "is_fam": isinstance(el, DB.FamilyInstance),
             "is_group": isinstance(el, DB.Group),
+            "is_fill": isinstance(el, DB.FilledRegion),
         })
 
     src_center_u = (ctx_src["min_u"] + ctx_src["max_u"]) * 0.5
@@ -2212,7 +2384,7 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
 
         pasted_list = list(pasted_ids)
 
-        # 1. Detect and correct any in-plane rotation introduced by CopyElements (both standalone curves & Detail Groups)
+        # 1. Detect and correct any in-plane rotation introduced by CopyElements (standalone curves, Groups, FamilyInstances, FilledRegions)
         delta_ang = 0.0
         if ref_line_idx >= 0 and ref_line_idx < len(pasted_list):
             try:
@@ -2221,11 +2393,15 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
                     mids_d = list(el_d.GetMemberIds())
                     if ref_member_idx < len(mids_d):
                         el_d = doc.GetElement(mids_d[ref_member_idx])
-                gc_d = el_d.GeometryCurve if el_d else None
-                if isinstance(gc_d, DB.Line):
-                    d_d = (gc_d.GetEndPoint(1) - gc_d.GetEndPoint(0)).Normalize()
-                    ref_ang_d = math.atan2(d_d.DotProduct(vu_d), d_d.DotProduct(vr_d))
-                    delta_ang = ref_ang_s - ref_ang_d
+                    gc_d = el_d.GeometryCurve if el_d else None
+                    if isinstance(gc_d, DB.Line):
+                        d_d = (gc_d.GetEndPoint(1) - gc_d.GetEndPoint(0)).Normalize()
+                        ref_ang_d = math.atan2(d_d.DotProduct(vu_d), d_d.DotProduct(vr_d))
+                        delta_ang = ref_ang_s - ref_ang_d
+                else:
+                    _, ref_ang_d = _extract_first_line_angle(doc, el_d, vr_d, vu_d)
+                    if ref_ang_d is not None:
+                        delta_ang = ref_ang_s - ref_ang_d
             except Exception:
                 delta_ang = 0.0
 
@@ -2254,7 +2430,7 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
 
         def _is_solo_anchor(idx):
             b = src_bounds[idx]
-            return b["is_cg"] or b["is_fam"] or b["is_group"]
+            return b["is_cg"] or b["is_fam"] or b["is_group"] or b["is_fill"]
 
         for i in range(n_items):
             if visited[i]:
