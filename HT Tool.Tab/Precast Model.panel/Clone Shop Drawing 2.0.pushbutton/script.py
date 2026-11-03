@@ -3217,7 +3217,7 @@ def _get_sheet_titleblock_type_id(doc, sheet_src):
     return DB.ElementId.InvalidElementId
 
 
-def create_or_sync_assembly_sheet_from_template(doc, sheet_src, target_asm, sync_viewports=True):
+def create_or_sync_assembly_sheet_from_template(doc, sheet_src, target_asm, sync_viewports=True, clone_detail_number=True):
     """
     If `target_asm` already has a Sheet, pairs and syncs its views with `sheet_src` (including synthesizing
     any missing views/legends/schedules and aligning 3D Wall-Frame orientations).
@@ -3228,7 +3228,8 @@ def create_or_sync_assembly_sheet_from_template(doc, sheet_src, target_asm, sync
     existing_sheet = find_existing_sheet_for_assembly(doc, target_asm)
     if existing_sheet and len(existing_sheet.GetAllViewports()) > 0:
         return pair_and_sync_sheet_views(
-            doc, sheet_src, existing_sheet, sync_viewports=sync_viewports, target_asm=target_asm
+            doc, sheet_src, existing_sheet, sync_viewports=sync_viewports, target_asm=target_asm,
+            clone_detail_number=clone_detail_number
         ), False
 
     if not target_asm.AllowsAssemblyViewCreation():
@@ -3306,18 +3307,19 @@ def create_or_sync_assembly_sheet_from_template(doc, sheet_src, target_asm, sync
             paired_views.append((v_src, v_dst))
 
     # 2. Sync View Templates, Scales, Detail Numbers, Viewport Types & BoxCenters
-    for idx, (_, _, _, vp_dst) in enumerate(paired_vp_records):
-        if vp_dst:
-            try:
-                p_dn = vp_dst.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
-                if p_dn and not p_dn.IsReadOnly:
-                    p_dn.Set("_TMP_{}".format(idx + 1))
-            except Exception:
-                pass
+    if clone_detail_number:
+        for idx, (_, _, _, vp_dst) in enumerate(paired_vp_records):
+            if vp_dst:
+                try:
+                    p_dn = vp_dst.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
+                    if p_dn and not p_dn.IsReadOnly:
+                        p_dn.Set("_TMP_{}".format(idx + 1))
+                except Exception:
+                    pass
 
     for v_src, vp_src, v_dst, vp_dst in paired_vp_records:
         _sync_view_and_viewport_properties(doc, v_src, vp_src, v_dst, vp_dst, f_src=f_src, f_dst=f_dst, src_asm_name=src_asm_name, dst_asm_name=dst_asm_name)
-        if vp_src and vp_dst:
+        if clone_detail_number and vp_src and vp_dst:
             try:
                 p_dn_s = vp_src.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
                 p_dn_d = vp_dst.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
@@ -3472,7 +3474,7 @@ def _get_view_prefix_token(view):
     return name
 
 
-def pair_and_sync_sheet_views(doc, sheet_src, sheet_dst, sync_viewports=True, target_asm=None):
+def pair_and_sync_sheet_views(doc, sheet_src, sheet_dst, sync_viewports=True, target_asm=None, clone_detail_number=True):
     vps_src = [doc.GetElement(vid) for vid in sheet_src.GetAllViewports()]
     vps_dst = [doc.GetElement(vid) for vid in sheet_dst.GetAllViewports()]
 
@@ -3593,18 +3595,19 @@ def pair_and_sync_sheet_views(doc, sheet_src, sheet_dst, sync_viewports=True, ta
                             paired_views.append((v_src, v_dst))
 
             # Assign temporary Detail Numbers on dst viewports to avoid duplicate detail number collisions (e.g. A, B, 1, 2)
-            for idx, (_, _, _, vp_dst) in enumerate(paired_vp_records):
-                if vp_dst:
-                    try:
-                        p_dn = vp_dst.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
-                        if p_dn and not p_dn.IsReadOnly:
-                            p_dn.Set("_TMP_{}".format(idx + 1))
-                    except Exception:
-                        pass
+            if clone_detail_number:
+                for idx, (_, _, _, vp_dst) in enumerate(paired_vp_records):
+                    if vp_dst:
+                        try:
+                            p_dn = vp_dst.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
+                            if p_dn and not p_dn.IsReadOnly:
+                                p_dn.Set("_TMP_{}".format(idx + 1))
+                        except Exception:
+                            pass
 
             for v_src, vp_src, v_dst, vp_dst in paired_vp_records:
                 _sync_view_and_viewport_properties(doc, v_src, vp_src, v_dst, vp_dst, f_src=f_src, f_dst=f_dst, src_asm_name=src_asm_name, dst_asm_name=dst_asm_name)
-                if vp_src and vp_dst:
+                if clone_detail_number and vp_src and vp_dst:
                     try:
                         p_dn_s = vp_src.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
                         p_dn_d = vp_dst.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
@@ -4084,6 +4087,7 @@ class CloneShopDrawingWindow(forms.WPFWindow):
             "clone_tags": bool(self.chkCloneTags.IsChecked),
             "clone_2d": bool(self.chkClone2D.IsChecked),
             "sync_viewports": bool(self.chkSyncViewports.IsChecked),
+            "clone_detail_number": bool(self.chkCloneDetailNumber.IsChecked) if hasattr(self, "chkCloneDetailNumber") else True,
             "clean_existing": bool(self.chkCleanExisting.IsChecked),
         }
 
@@ -4157,7 +4161,8 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                     asm_name = target_asm.Name
                     log(u"[ASSEMBLY] Bắt đầu xử lý Target Assembly: {} (Id: {})".format(asm_name, target_asm.Id.IntegerValue))
                     view_pairs, was_created = create_or_sync_assembly_sheet_from_template(
-                        doc, sheet_src, target_asm, sync_viewports=options["sync_viewports"]
+                        doc, sheet_src, target_asm, sync_viewports=options["sync_viewports"],
+                        clone_detail_number=options["clone_detail_number"]
                     )
                     if was_created:
                         created_sheets += 1
@@ -4189,7 +4194,8 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                 for sheet_dst in targets:
                     log(u"[SHEET] Bắt đầu xử lý Target Sheet: {} - {}".format(sheet_dst.SheetNumber, sheet_dst.Name))
                     view_pairs = pair_and_sync_sheet_views(
-                        doc, sheet_src, sheet_dst, sync_viewports=options["sync_viewports"]
+                        doc, sheet_src, sheet_dst, sync_viewports=options["sync_viewports"],
+                        clone_detail_number=options["clone_detail_number"]
                     )
                     for v_src, v_dst in view_pairs:
                         log(u"  -> Bắt đầu clone View [{}] -> [{}]".format(v_src.Name, v_dst.Name))
