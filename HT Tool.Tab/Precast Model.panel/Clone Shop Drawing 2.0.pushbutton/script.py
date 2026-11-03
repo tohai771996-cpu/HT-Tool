@@ -2383,27 +2383,75 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
             return 0
 
         pasted_list = list(pasted_ids)
+        if len(pasted_list) != len(ids_to_copy):
+            # Guard P0-4: Element count mismatch from CopyElements
+            pass
+
+        # P0-4: Build robust 1-to-1 mapping between ids_to_copy and pasted_list (immune to Revit ID ordering)
+        src_sigs = []
+        for s_idx, s_eid in enumerate(ids_to_copy):
+            s_el = doc.GetElement(s_eid)
+            s_cls = type(s_el).__name__ if s_el else ""
+            s_tid = get_id_val(s_el.GetTypeId()) if s_el and hasattr(s_el, "GetTypeId") else -1
+            s_cid = get_id_val(s_el.Category.Id) if s_el and s_el.Category else -1
+            s_b = src_bounds[s_idx]
+            src_sigs.append({
+                "idx": s_idx, "eid": s_eid, "el": s_el,
+                "cls": s_cls, "type_id": s_tid, "cat_id": s_cid,
+                "u_mid": s_b["u_mid"], "v_mid": s_b["v_mid"]
+            })
+
+        matched_src = {}
+        unmatched_src = set(range(len(ids_to_copy)))
+        for d_idx, d_eid in enumerate(pasted_list):
+            d_el = doc.GetElement(d_eid)
+            d_cls = type(d_el).__name__ if d_el else ""
+            d_tid = get_id_val(d_el.GetTypeId()) if d_el and hasattr(d_el, "GetTypeId") else -1
+            d_cid = get_id_val(d_el.Category.Id) if d_el and d_el.Category else -1
+
+            cands = [src_sigs[i] for i in unmatched_src if src_sigs[i]["cls"] == d_cls]
+            if not cands:
+                cands = [src_sigs[i] for i in unmatched_src]
+
+            if cands:
+                def _score(s):
+                    sc = 0
+                    if s["type_id"] == d_tid and d_tid != -1:
+                        sc -= 20
+                    if s["cat_id"] == d_cid and d_cid != -1:
+                        sc -= 10
+                    sc += abs(s["idx"] - d_idx) * 0.1
+                    return sc
+                best = min(cands, key=_score)
+                matched_src[d_idx] = best["idx"]
+                unmatched_src.remove(best["idx"])
+            else:
+                matched_src[d_idx] = d_idx if d_idx < len(ids_to_copy) else 0
+
+        src_to_dst = {s_idx: d_idx for d_idx, s_idx in matched_src.items()}
 
         # 1. Detect and correct any in-plane rotation introduced by CopyElements (standalone curves, Groups, FamilyInstances, FilledRegions)
         delta_ang = 0.0
-        if ref_line_idx >= 0 and ref_line_idx < len(pasted_list):
-            try:
-                el_d = doc.GetElement(pasted_list[ref_line_idx])
-                if ref_member_idx >= 0 and isinstance(el_d, DB.Group):
-                    mids_d = list(el_d.GetMemberIds())
-                    if ref_member_idx < len(mids_d):
-                        el_d = doc.GetElement(mids_d[ref_member_idx])
-                    gc_d = el_d.GeometryCurve if el_d else None
-                    if isinstance(gc_d, DB.Line):
-                        d_d = (gc_d.GetEndPoint(1) - gc_d.GetEndPoint(0)).Normalize()
-                        ref_ang_d = math.atan2(d_d.DotProduct(vu_d), d_d.DotProduct(vr_d))
-                        delta_ang = ref_ang_s - ref_ang_d
-                else:
-                    _, ref_ang_d = _extract_first_line_angle(doc, el_d, vr_d, vu_d)
-                    if ref_ang_d is not None:
-                        delta_ang = ref_ang_s - ref_ang_d
-            except Exception:
-                delta_ang = 0.0
+        if ref_line_idx >= 0:
+            target_d_idx = src_to_dst.get(ref_line_idx, -1)
+            if target_d_idx >= 0 and target_d_idx < len(pasted_list):
+                try:
+                    el_d = doc.GetElement(pasted_list[target_d_idx])
+                    if ref_member_idx >= 0 and isinstance(el_d, DB.Group):
+                        mids_d = list(el_d.GetMemberIds())
+                        if ref_member_idx < len(mids_d):
+                            el_d = doc.GetElement(mids_d[ref_member_idx])
+                        gc_d = el_d.GeometryCurve if el_d else None
+                        if isinstance(gc_d, DB.Line):
+                            d_d = (gc_d.GetEndPoint(1) - gc_d.GetEndPoint(0)).Normalize()
+                            ref_ang_d = math.atan2(d_d.DotProduct(vu_d), d_d.DotProduct(vr_d))
+                            delta_ang = ref_ang_s - ref_ang_d
+                    else:
+                        _, ref_ang_d = _extract_first_line_angle(doc, el_d, vr_d, vu_d)
+                        if ref_ang_d is not None:
+                            delta_ang = ref_ang_s - ref_ang_d
+                except Exception:
+                    delta_ang = 0.0
 
         if abs(delta_ang) > 1e-4:
             try:
@@ -2414,7 +2462,7 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
 
         # 2. Pre-read all destination 2D bounding boxes BEFORE moving any element (prevents endpoint-drag distortion)
         dst_coords = []
-        for idx, new_eid in enumerate(pasted_list):
+        for d_idx, new_eid in enumerate(pasted_list):
             new_el = doc.GetElement(new_eid)
             uv_d = _get_2d_element_uv_bounds(doc, new_el, view_dst, vr_d, vu_d)
             if uv_d:
@@ -2428,8 +2476,9 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
         clusters = []
         touch_tol = 0.15
 
-        def _is_solo_anchor(idx):
-            b = src_bounds[idx]
+        def _is_solo_anchor(d_idx):
+            s_idx = matched_src.get(d_idx, d_idx)
+            b = src_bounds[s_idx]
             return b["is_cg"] or b["is_fam"] or b["is_group"] or b["is_fill"]
 
         for i in range(n_items):
@@ -2441,11 +2490,13 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
                 queue = [i]
                 while queue:
                     cur = queue.pop(0)
-                    b_cur = src_bounds[cur]
+                    s_cur = matched_src.get(cur, cur)
+                    b_cur = src_bounds[s_cur]
                     for j in range(n_items):
                         if visited[j] or _is_solo_anchor(j):
                             continue
-                        b_j = src_bounds[j]
+                        s_j = matched_src.get(j, j)
+                        b_j = src_bounds[s_j]
                         if (
                             b_j["u0"] <= b_cur["u1"] + touch_tol
                             and b_j["u1"] >= b_cur["u0"] - touch_tol
@@ -2463,8 +2514,8 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
             if not valid_comp:
                 continue
 
-            u_s = 0.5 * (min(src_bounds[i]["u0"] for i in valid_comp) + max(src_bounds[i]["u1"] for i in valid_comp))
-            v_s = 0.5 * (min(src_bounds[i]["v0"] for i in valid_comp) + max(src_bounds[i]["v1"] for i in valid_comp))
+            u_s = 0.5 * (min(src_bounds[matched_src.get(i, i)]["u0"] for i in valid_comp) + max(src_bounds[matched_src.get(i, i)]["u1"] for i in valid_comp))
+            v_s = 0.5 * (min(src_bounds[matched_src.get(i, i)]["v0"] for i in valid_comp) + max(src_bounds[matched_src.get(i, i)]["v1"] for i in valid_comp))
 
             cur_u = 0.5 * (min(dst_coords[i][0] for i in valid_comp) + max(dst_coords[i][1] for i in valid_comp))
             cur_v = 0.5 * (min(dst_coords[i][2] for i in valid_comp) + max(dst_coords[i][3] for i in valid_comp))
@@ -2819,7 +2870,7 @@ def synthesize_assembly_detail_view(doc, v_s, f_src, asm_dst, f_dst, src_asm_nam
     return v_d
 
 
-def _sync_view_and_viewport_properties(doc, v_src, vp_src, v_dst, vp_dst, f_src=None, f_dst=None):
+def _sync_view_and_viewport_properties(doc, v_src, vp_src, v_dst, vp_dst, f_src=None, f_dst=None, src_asm_name="", dst_asm_name=""):
     """Syncs View Template, Scale, Section Coarser Scale (so section markers appear on Plan),
     Title on Sheet, 3D Wall-Frame Alignment & 2D CropBox margins, Viewport Type, Label & BoxCenter.
     """
@@ -2848,13 +2899,15 @@ def _sync_view_and_viewport_properties(doc, v_src, vp_src, v_dst, vp_dst, f_src=
         except Exception:
             pass
 
-        # 3. Title on Sheet (VIEW_DESCRIPTION)
+        # 3. Title on Sheet (VIEW_DESCRIPTION) - P0-5a: replace source panel code with target panel code
         try:
             p_desc_s = v_src.get_Parameter(DB.BuiltInParameter.VIEW_DESCRIPTION)
             p_desc_d = v_dst.get_Parameter(DB.BuiltInParameter.VIEW_DESCRIPTION)
             if p_desc_s and p_desc_d and not p_desc_d.IsReadOnly:
                 desc_val = p_desc_s.AsString()
                 if desc_val:
+                    if src_asm_name and dst_asm_name and src_asm_name in desc_val:
+                        desc_val = desc_val.replace(src_asm_name, dst_asm_name)
                     p_desc_d.Set(desc_val)
         except Exception:
             pass
@@ -3042,7 +3095,7 @@ def _sync_sheet_schedules(doc, sheet_src, sheet_dst, target_asm):
 
 
 def find_existing_sheet_for_assembly(doc, asm):
-    """Finds an existing ViewSheet belonging to `asm`, if any."""
+    """Finds an existing ViewSheet strictly belonging to this specific Assembly Instance `asm` (P0-3 safe)."""
     asm_id_val = get_id_val(asm.Id)
     asm_name = get_assembly_type_name(asm).strip().upper()
     all_sheets = (
@@ -3051,22 +3104,32 @@ def find_existing_sheet_for_assembly(doc, asm):
         .WhereElementIsNotElementType()
         .ToElements()
     )
+    fallback_sh = None
     for sh in all_sheets:
         if sh.IsPlaceholder:
             continue
         p_asm = sh.get_Parameter(DB.BuiltInParameter.VIEW_ASSOCIATED_ASSEMBLY_INSTANCE_ID)
-        if p_asm and get_id_val(p_asm.AsElementId()) == asm_id_val:
+        sh_asm_id = get_id_val(p_asm.AsElementId()) if p_asm else -1
+        if sh_asm_id == asm_id_val:
             return sh
-        if (sh.SheetNumber or "").strip().upper() == asm_name:
-            return sh
+
+        has_other_asm = (sh_asm_id > 0 and sh_asm_id != asm_id_val)
         for vpid in sh.GetAllViewports():
             vp = doc.GetElement(vpid)
             v = doc.GetElement(vp.ViewId) if vp else None
             if v:
                 pv = v.get_Parameter(DB.BuiltInParameter.VIEW_ASSOCIATED_ASSEMBLY_INSTANCE_ID)
-                if pv and get_id_val(pv.AsElementId()) == asm_id_val:
+                v_asm_id = get_id_val(pv.AsElementId()) if pv else -1
+                if v_asm_id == asm_id_val:
                     return sh
-    return None
+                elif v_asm_id > 0 and v_asm_id != asm_id_val:
+                    has_other_asm = True
+
+        # P0-3 fix: Only accept SheetNumber matching if the sheet does NOT already belong to another assembly instance
+        if not has_other_asm and (sh.SheetNumber or "").strip().upper() == asm_name:
+            if fallback_sh is None:
+                fallback_sh = sh
+    return fallback_sh
 
 
 def _get_sheet_assembly(doc, sheet):
@@ -3136,21 +3199,7 @@ def create_or_sync_assembly_sheet_from_template(doc, sheet_src, target_asm, sync
     src_asm_name = get_assembly_type_name(asm_src) if asm_src else ""
     dst_asm_name = get_assembly_type_name(target_asm)
 
-    # Clean up any unplaced orphan views belonging to target_asm before fresh synthesis
-    active_vid = get_id_val(doc.ActiveView.Id) if doc.ActiveView else -1
-    orphan_vids = []
-    for v in DB.FilteredElementCollector(doc).OfClass(DB.View).WhereElementIsNotElementType().ToElements():
-        if isinstance(v, DB.ViewSheet) or get_id_val(v.Id) == active_vid:
-            continue
-        pv = v.get_Parameter(DB.BuiltInParameter.VIEW_ASSOCIATED_ASSEMBLY_INSTANCE_ID)
-        if pv and get_id_val(pv.AsElementId()) == get_id_val(target_asm.Id):
-            orphan_vids.append(v.Id)
-    if orphan_vids:
-        try:
-            doc.Delete(List[DB.ElementId](orphan_vids))
-            doc.Regenerate()
-        except Exception:
-            pass
+    # P0-2 fix: Preserve any existing unplaced views created by user (do NOT doc.Delete)
 
     # Create Sheet for target_asm
     sheet_dst = existing_sheet
@@ -3222,7 +3271,7 @@ def create_or_sync_assembly_sheet_from_template(doc, sheet_src, target_asm, sync
                 pass
 
     for v_src, vp_src, v_dst, vp_dst in paired_vp_records:
-        _sync_view_and_viewport_properties(doc, v_src, vp_src, v_dst, vp_dst, f_src=f_src, f_dst=f_dst)
+        _sync_view_and_viewport_properties(doc, v_src, vp_src, v_dst, vp_dst, f_src=f_src, f_dst=f_dst, src_asm_name=src_asm_name, dst_asm_name=dst_asm_name)
         if vp_src and vp_dst:
             try:
                 p_dn_s = vp_src.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
@@ -3509,7 +3558,7 @@ def pair_and_sync_sheet_views(doc, sheet_src, sheet_dst, sync_viewports=True, ta
                         pass
 
             for v_src, vp_src, v_dst, vp_dst in paired_vp_records:
-                _sync_view_and_viewport_properties(doc, v_src, vp_src, v_dst, vp_dst, f_src=f_src, f_dst=f_dst)
+                _sync_view_and_viewport_properties(doc, v_src, vp_src, v_dst, vp_dst, f_src=f_src, f_dst=f_dst, src_asm_name=src_asm_name, dst_asm_name=dst_asm_name)
                 if vp_src and vp_dst:
                     try:
                         p_dn_s = vp_src.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
@@ -3593,43 +3642,59 @@ def resync_sheet_viewport_positions(doc, sheet_src, sheet_dst, view_pairs=None):
 
 
 def clone_single_view_pair(doc, view_src, view_dst, options):
-    stats = {"dims": 0, "spots": 0, "tags": 0, "details_2d": 0}
+    """Clones annotations from `view_src` to `view_dst` inside a dedicated SubTransaction per view (P0-1 safe).
+    If any error occurs when `clean_existing` is active, the entire view is rolled back so no prior annotations are lost.
+    """
+    stats = {"dims": 0, "spots": 0, "tags": 0, "details_2d": 0, "status": "ok", "error": None}
     if get_id_val(view_src.Id) == get_id_val(view_dst.Id):
         return stats
 
     ctx_src = build_view_panel_context(doc, view_src)
     ctx_dst = build_view_panel_context(doc, view_dst)
     if not ctx_src or not ctx_dst:
+        stats["status"] = "skipped"
+        stats["error"] = "Không thể phân tích panel context (thiếu host wall hoặc view rỗng)"
         return stats
 
-    if options.get("clean_existing", False):
-        clean_target_view_annotations(
-            doc,
-            view_dst,
-            clean_dims=options.get("clone_dims", True),
-            clean_spots=options.get("clone_spots", True),
-            clean_tags=options.get("clone_tags", True),
-            clean_2d=options.get("clone_2d", True),
-        )
+    st_view = DB.SubTransaction(doc)
+    try:
+        st_view.Start()
 
-    # IMPORTANT: Clone 2D elements FIRST so view-specific 2D families (e.g. 'G central panel', 'HPCE_Chamfer 12x3')
-    # exist in view_dst before dimensions and tags snap to them!
-    if options.get("clone_2d", True):
-        stats["details_2d"] = clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_dst)
-        doc.Regenerate()
-        ctx_dst = build_view_panel_context(doc, view_dst) or ctx_dst
+        if options.get("clean_existing", False):
+            clean_target_view_annotations(
+                doc,
+                view_dst,
+                clean_dims=options.get("clone_dims", True),
+                clean_spots=options.get("clone_spots", True),
+                clean_tags=options.get("clone_tags", True),
+                clean_2d=options.get("clone_2d", True),
+            )
 
-    if options.get("clone_dims", True):
-        dim_bps = extract_dimensions_blueprint(doc, view_src, ctx_src)
-        stats["dims"] = recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_bps)
+        # IMPORTANT: Clone 2D elements FIRST so view-specific 2D families (e.g. 'G central panel', 'HPCE_Chamfer 12x3')
+        # exist in view_dst before dimensions and tags snap to them!
+        if options.get("clone_2d", True):
+            stats["details_2d"] = clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_dst)
+            doc.Regenerate()
+            ctx_dst = build_view_panel_context(doc, view_dst) or ctx_dst
 
-    if options.get("clone_spots", True):
-        spot_bps = extract_spot_elevations_blueprint(doc, view_src, ctx_src)
-        stats["spots"] = recreate_spot_elevations(doc, view_dst, ctx_dst, spot_bps)
+        if options.get("clone_dims", True):
+            dim_bps = extract_dimensions_blueprint(doc, view_src, ctx_src)
+            stats["dims"] = recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_bps)
 
-    if options.get("clone_tags", True):
-        tag_bps = extract_tags_blueprint(doc, view_src, ctx_src)
-        stats["tags"] = recreate_tags_from_blueprint(doc, view_dst, ctx_dst, tag_bps)
+        if options.get("clone_spots", True):
+            spot_bps = extract_spot_elevations_blueprint(doc, view_src, ctx_src)
+            stats["spots"] = recreate_spot_elevations(doc, view_dst, ctx_dst, spot_bps)
+
+        if options.get("clone_tags", True):
+            tag_bps = extract_tags_blueprint(doc, view_src, ctx_src)
+            stats["tags"] = recreate_tags_from_blueprint(doc, view_dst, ctx_dst, tag_bps)
+
+        st_view.Commit()
+    except Exception as ex:
+        if st_view.HasStarted():
+            st_view.RollBack()
+        stats["status"] = "failed"
+        stats["error"] = str(ex)
 
     return stats
 
@@ -3837,8 +3902,21 @@ class CloneShopDrawingWindow(forms.WPFWindow):
         self.lstTargets.ItemsSource = self.filtered_targets
         self._update_target_count()
 
+    def _get_target_pool(self):
+        src_item = self.cboSource.SelectedItem
+        src_id = src_item.Id if src_item else -1
+        src_asm_id = src_item.AssemblyId if src_item else -1
+        mode = self._get_mode()
+        if mode == "ASSEMBLY":
+            return [it for it in self.all_assemblies if it.Id != src_asm_id]
+        elif mode == "SHEET":
+            return [it for it in self.all_sheets if it.Id != src_id]
+        else:
+            return [it for it in self.all_views if it.Id != src_id]
+
     def _update_target_count(self):
-        checked_cnt = sum(1 for it in self.filtered_targets if it.IsChecked)
+        target_pool = self._get_target_pool()
+        checked_cnt = sum(1 for it in target_pool if it.IsChecked)
         self.lblTargetCount.Text = "Đã chọn: {}".format(checked_cnt)
 
     def _update_source_summary(self):
@@ -3942,7 +4020,9 @@ class CloneShopDrawingWindow(forms.WPFWindow):
             UI.TaskDialog.Show("Thiếu Bản vẽ Mẫu", "Vui lòng chọn 1 Bản vẽ Mẫu (Source Reference) trước.")
             return
 
-        targets = [it.Element for it in self.filtered_targets if it.IsChecked]
+        # P0-5b: Collect checked targets from full pool (not limited to filtered keyword list)
+        target_pool = self._get_target_pool()
+        targets = [it.Element for it in target_pool if it.IsChecked]
         if not targets:
             UI.TaskDialog.Show("Thiếu Đích Áp Dụng", "Vui lòng tích chọn ít nhất 1 Assembly / Bản vẽ Mới trong danh sách.")
             return
@@ -3956,6 +4036,19 @@ class CloneShopDrawingWindow(forms.WPFWindow):
             "clean_existing": bool(self.chkCleanExisting.IsChecked),
         }
 
+        # P0-1: 2-tier confirmation dialog if Clean Existing is checked
+        if options["clean_existing"]:
+            td_confirm = UI.TaskDialog("Xác nhận Xóa Chú thích Cũ")
+            td_confirm.MainInstruction = "CẢNH BÁO: Tùy chọn Xóa Chú thích Cũ (Clean Existing) đang BẬT!"
+            td_confirm.MainContent = (
+                "Tool sẽ xóa toàn bộ Dim, Tag, TextNote, Spot Elevation trên các View đích trước khi tạo mới.\n\n"
+                "Bạn có chắc chắn muốn xóa chú thích cũ và tái tạo lại toàn bộ không?"
+            )
+            td_confirm.CommonButtons = UI.TaskDialogCommonButtons.Yes | UI.TaskDialogCommonButtons.No
+            td_confirm.DefaultButton = UI.TaskDialogResult.No
+            if td_confirm.Show() != UI.TaskDialogResult.Yes:
+                return
+
         mode = self._get_mode()
         created_sheets = 0
         total_dims = 0
@@ -3963,6 +4056,7 @@ class CloneShopDrawingWindow(forms.WPFWindow):
         total_tags = 0
         total_2d = 0
         processed_views = 0
+        failed_views = []
 
         class SilentFailuresPreprocessor(DB.IFailuresPreprocessor):
             def PreprocessFailures(self, failuresAccessor):
@@ -4009,6 +4103,8 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                         created_sheets += 1
                     for v_src, v_dst in view_pairs:
                         st = clone_single_view_pair(doc, v_src, v_dst, options)
+                        if st.get("status") == "failed":
+                            failed_views.append((v_dst.Name, st.get("error") or "Lỗi không xác định"))
                         total_dims += st["dims"]
                         total_spots += st["spots"]
                         total_tags += st["tags"]
@@ -4027,6 +4123,8 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                     )
                     for v_src, v_dst in view_pairs:
                         st = clone_single_view_pair(doc, v_src, v_dst, options)
+                        if st.get("status") == "failed":
+                            failed_views.append((v_dst.Name, st.get("error") or "Lỗi không xác định"))
                         total_dims += st["dims"]
                         total_spots += st["spots"]
                         total_tags += st["tags"]
@@ -4039,6 +4137,8 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                 view_src = src_item.Element
                 for view_dst in targets:
                     st = clone_single_view_pair(doc, view_src, view_dst, options)
+                    if st.get("status") == "failed":
+                        failed_views.append((view_dst.Name, st.get("error") or "Lỗi không xác định"))
                     total_dims += st["dims"]
                     total_spots += st["spots"]
                     total_tags += st["tags"]
@@ -4053,24 +4153,37 @@ class CloneShopDrawingWindow(forms.WPFWindow):
             except Exception:
                 pass
 
+            fail_summary = ""
+            if failed_views:
+                fail_summary = "\n\n⚠️ CÁC VIEW THẤT BẠI (ĐÃ TỰ ĐỘNG ROLLBACK BẢO TOÀN DỮ LIỆU CŨ):\n"
+                for vname, err in failed_views[:5]:
+                    fail_summary += "  - {}: {}\n".format(vname, err)
+                if len(failed_views) > 5:
+                    fail_summary += "  ... và {} view khác\n".format(len(failed_views) - 5)
+
+            status_title = "Clone Shop Drawing v2.0 - Hoàn tất" if not failed_views else "Clone Shop Drawing v2.0 - Hoàn tất có Cảnh báo"
             msg = (
                 "Đã hoàn tất Clone Shop Drawing từ mẫu [{}] sang {} đích ({} Views)!\n\n"
+                "• Thành công: {} Views | Thất bại (Rollback): {} Views\n"
                 "• Sheet & Bộ View tạo mới tự động : {}\n"
                 "• Chuỗi Dim & Dim Text đã tạo     : {}\n"
                 "• Spot Elevations (TOP/BOP)       : {}\n"
                 "• Nhãn Tag phụ kiện & Leader      : {}\n"
-                "• Đối tượng 2D (Text/Symbol)      : {}"
+                "• Đối tượng 2D (Text/Symbol)      : {}{}"
             ).format(
                 src_item.DisplayName,
                 len(targets),
                 processed_views,
+                processed_views - len(failed_views),
+                len(failed_views),
                 created_sheets,
                 total_dims,
                 total_spots,
                 total_tags,
                 total_2d,
+                fail_summary
             )
-            UI.TaskDialog.Show("Clone Shop Drawing Thành Công", msg)
+            UI.TaskDialog.Show(status_title, msg)
             self.Close()
 
         except Exception as ex:

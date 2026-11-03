@@ -162,7 +162,7 @@
                     <CheckBox x:Name="chkSyncViewports" IsChecked="True" Margin="0,3"
                               Content="Tạo Sheet &amp; Views mới (nếu chưa có) + Đồng bộ vị trí Viewport"
                               Foreground="#0284C7" FontWeight="SemiBold"/>
-                    <CheckBox x:Name="chkCleanExisting" IsChecked="True" Margin="0,3"
+                    <CheckBox x:Name="chkCleanExisting" IsChecked="False" Margin="0,3"
                               Content="Xóa Dim &amp; Tag cũ trên bản vẽ đích trước khi tái tạo"
                               Foreground="#DC2626" FontWeight="SemiBold"/>
                 </UniformGrid>
