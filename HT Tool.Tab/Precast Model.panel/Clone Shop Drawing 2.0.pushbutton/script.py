@@ -30,6 +30,51 @@ import System
 
 from pyrevit import revit, DB, UI, forms, script
 
+import datetime
+import tempfile
+
+# ---------------------------------------------------------------------------
+# DIAGNOSTIC REAL-TIME LOGGER (Clone Shop Drawing v2.0)
+# ---------------------------------------------------------------------------
+_TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
+LOG_FILE = os.path.join(_TOOL_DIR, "clone_v2_debug.log")
+try:
+    with codecs.open(LOG_FILE, "a", "utf-8") as _test_f:
+        pass
+except Exception:
+    LOG_FILE = os.path.join(tempfile.gettempdir(), "HPCE_CloneShopDrawing_v2.log")
+
+
+def log(msg, level="INFO"):
+    """Writes timestamped diagnostic message to log file with instant flush."""
+    try:
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if not isinstance(msg, unicode):
+            try:
+                msg = unicode(str(msg), "utf-8", "replace")
+            except Exception:
+                msg = unicode(str(msg))
+        line = u"[{}] [{}] {}\r\n".format(ts, level, msg)
+        with codecs.open(LOG_FILE, "a", "utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
+
+
+def open_log_file():
+    """Opens log file with default system application (Notepad)."""
+    try:
+        if not os.path.exists(LOG_FILE):
+            log(u"=== KHỞI TẠO FILE LOG CHẨN ĐOÁN CHO CLONE SHOP DRAWING v2.0 ===")
+        import System.Diagnostics
+        System.Diagnostics.Process.Start(LOG_FILE)
+    except Exception as ex:
+        try:
+            os.startfile(LOG_FILE)
+        except Exception:
+            UI.TaskDialog.Show("Lỗi Mở Log", "Không thể mở file log:\n{}\n\nĐường dẫn: {}".format(ex, LOG_FILE))
+
+
 
 # --- Rule #10: Multi-workstation Self-Healing WPF Window Monkey-Patch ---
 try:
@@ -3847,6 +3892,8 @@ class CloneShopDrawingWindow(forms.WPFWindow):
         self.btnSelectAll.Click += self._on_select_all_clicked
         self.btnSelectNone.Click += self._on_select_none_clicked
         self.btnCancel.Click += self._on_cancel_clicked
+        if hasattr(self, "btnOpenLog") and self.btnOpenLog:
+            self.btnOpenLog.Click += self._on_open_log_clicked
         self.btnRun.Click += self._on_run_clicked
 
     def _get_mode(self):
@@ -4011,10 +4058,14 @@ class CloneShopDrawingWindow(forms.WPFWindow):
         self.lstTargets.Items.Refresh()
         self._update_target_count()
 
+    def _on_open_log_clicked(self, sender, e):
+        open_log_file()
+
     def _on_cancel_clicked(self, sender, e):
         self.Close()
 
     def _on_run_clicked(self, sender, e):
+        start_time = datetime.datetime.now()
         src_item = self.cboSource.SelectedItem
         if not src_item:
             UI.TaskDialog.Show("Thiếu Bản vẽ Mẫu", "Vui lòng chọn 1 Bản vẽ Mẫu (Source Reference) trước.")
@@ -4051,6 +4102,13 @@ class CloneShopDrawingWindow(forms.WPFWindow):
 
         mode = self._get_mode()
         created_sheets = 0
+        log(u"================================================================================")
+        log(u"BẮT ĐẦU PHIÊN CHẠY CLONE SHOP DRAWING v2.0")
+        log(u"Dự án: {} | File: {}".format(doc.Title, getattr(doc, "PathName", "")))
+        log(u"Chế độ: {} | Bản vẽ Mẫu: {}".format(mode, src_item.DisplayName))
+        log(u"Số lượng đích đã chọn: {}".format(len(targets)))
+        log(u"Tùy chọn: " + unicode(str(options)))
+        log(u"--------------------------------------------------------------------------------")
         total_dims = 0
         total_spots = 0
         total_tags = 0
@@ -4096,15 +4154,25 @@ class CloneShopDrawingWindow(forms.WPFWindow):
             if mode == "ASSEMBLY":
                 sheet_src = src_item.Element
                 for target_asm in targets:
+                    asm_name = target_asm.Name
+                    log(u"[ASSEMBLY] Bắt đầu xử lý Target Assembly: {} (Id: {})".format(asm_name, target_asm.Id.IntegerValue))
                     view_pairs, was_created = create_or_sync_assembly_sheet_from_template(
                         doc, sheet_src, target_asm, sync_viewports=options["sync_viewports"]
                     )
                     if was_created:
                         created_sheets += 1
+                        log(u"  + Tạo mới Sheet thành công cho [{}]".format(asm_name))
+                    log(u"  + Đồng bộ được {} cặp View".format(len(view_pairs)))
                     for v_src, v_dst in view_pairs:
+                        log(u"  -> Bắt đầu clone View [{}] -> [{}]".format(v_src.Name, v_dst.Name))
                         st = clone_single_view_pair(doc, v_src, v_dst, options)
                         if st.get("status") == "failed":
-                            failed_views.append((v_dst.Name, st.get("error") or "Lỗi không xác định"))
+                            err_msg = st.get("error") or "Lỗi không xác định"
+                            failed_views.append((v_dst.Name, err_msg))
+                            log(u"    ❌ LỖI VÀ ĐÃ ROLLBACK VIEW [{}]: {}".format(v_dst.Name, err_msg), level="ERROR")
+                        else:
+                            log(u"    ✓ Hoàn tất View [{}]: {} Dims, {} Spots, {} Tags, {} 2D Elements"
+                                .format(v_dst.Name, st["dims"], st["spots"], st["tags"], st["details_2d"]))
                         total_dims += st["dims"]
                         total_spots += st["spots"]
                         total_tags += st["tags"]
@@ -4114,17 +4182,25 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                         sh_dst = find_existing_sheet_for_assembly(doc, target_asm)
                         if sh_dst:
                             resync_sheet_viewport_positions(doc, sheet_src, sh_dst, view_pairs)
+                            log(u"  + Hoàn tất đồng bộ tọa độ Viewports trên Sheet của [{}]".format(asm_name))
 
             elif mode == "SHEET":
                 sheet_src = src_item.Element
                 for sheet_dst in targets:
+                    log(u"[SHEET] Bắt đầu xử lý Target Sheet: {} - {}".format(sheet_dst.SheetNumber, sheet_dst.Name))
                     view_pairs = pair_and_sync_sheet_views(
                         doc, sheet_src, sheet_dst, sync_viewports=options["sync_viewports"]
                     )
                     for v_src, v_dst in view_pairs:
+                        log(u"  -> Bắt đầu clone View [{}] -> [{}]".format(v_src.Name, v_dst.Name))
                         st = clone_single_view_pair(doc, v_src, v_dst, options)
                         if st.get("status") == "failed":
-                            failed_views.append((v_dst.Name, st.get("error") or "Lỗi không xác định"))
+                            err_msg = st.get("error") or "Lỗi không xác định"
+                            failed_views.append((v_dst.Name, err_msg))
+                            log(u"    ❌ LỖI VÀ ĐÃ ROLLBACK VIEW [{}]: {}".format(v_dst.Name, err_msg), level="ERROR")
+                        else:
+                            log(u"    ✓ Hoàn tất View [{}]: {} Dims, {} Spots, {} Tags, {} 2D Elements"
+                                .format(v_dst.Name, st["dims"], st["spots"], st["tags"], st["details_2d"]))
                         total_dims += st["dims"]
                         total_spots += st["spots"]
                         total_tags += st["tags"]
@@ -4136,9 +4212,15 @@ class CloneShopDrawingWindow(forms.WPFWindow):
             else:
                 view_src = src_item.Element
                 for view_dst in targets:
+                    log(u"[VIEW] Bắt đầu xử lý Target View: [{}]".format(view_dst.Name))
                     st = clone_single_view_pair(doc, view_src, view_dst, options)
                     if st.get("status") == "failed":
-                        failed_views.append((view_dst.Name, st.get("error") or "Lỗi không xác định"))
+                        err_msg = st.get("error") or "Lỗi không xác định"
+                        failed_views.append((view_dst.Name, err_msg))
+                        log(u"    ❌ LỖI VÀ ĐÃ ROLLBACK VIEW [{}]: {}".format(view_dst.Name, err_msg), level="ERROR")
+                    else:
+                        log(u"    ✓ Hoàn tất View [{}]: {} Dims, {} Spots, {} Tags, {} 2D Elements"
+                            .format(view_dst.Name, st["dims"], st["spots"], st["tags"], st["details_2d"]))
                     total_dims += st["dims"]
                     total_spots += st["spots"]
                     total_tags += st["tags"]
@@ -4161,9 +4243,17 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                 if len(failed_views) > 5:
                     fail_summary += "  ... và {} view khác\n".format(len(failed_views) - 5)
 
+            elapsed = (datetime.datetime.now() - start_time).total_seconds()
+            log(u"--------------------------------------------------------------------------------")
+            log(u"KẾT THÚC PHIÊN CHẠY TRONG {:.2f}s | Thành công: {} Views | Rollback: {} Views"
+                .format(elapsed, processed_views - len(failed_views), len(failed_views)))
+            log(u"Tổng phần tử tạo được: {} Dims, {} Spots, {} Tags, {} 2D Elements, {} Sheets"
+                .format(total_dims, total_spots, total_tags, total_2d, created_sheets))
+            log(u"================================================================================\n")
+
             status_title = "Clone Shop Drawing v2.0 - Hoàn tất" if not failed_views else "Clone Shop Drawing v2.0 - Hoàn tất có Cảnh báo"
             msg = (
-                "Đã hoàn tất Clone Shop Drawing từ mẫu [{}] sang {} đích ({} Views)!\n\n"
+                "Đã hoàn tất Clone Shop Drawing từ mẫu [{}] sang {} đích ({} Views) trong {:.1f}s!\n\n"
                 "• Thành công: {} Views | Thất bại (Rollback): {} Views\n"
                 "• Sheet & Bộ View tạo mới tự động : {}\n"
                 "• Chuỗi Dim & Dim Text đã tạo     : {}\n"
@@ -4174,6 +4264,7 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                 src_item.DisplayName,
                 len(targets),
                 processed_views,
+                elapsed,
                 processed_views - len(failed_views),
                 len(failed_views),
                 created_sheets,
@@ -4183,7 +4274,15 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                 total_2d,
                 fail_summary
             )
-            UI.TaskDialog.Show(status_title, msg)
+
+            td_res = UI.TaskDialog(status_title)
+            td_res.MainInstruction = "Clone Shop Drawing v2.0 Hoàn tất!" if not failed_views else "Hoàn tất có Cảnh báo!"
+            td_res.MainContent = msg
+            td_res.AddCommandLink(UI.TaskDialogCommandLinkId.CommandLink1, "📄 Mở File Log Chi Tiết", "Xem đầy đủ báo cáo chẩn đoán từng View & Đường Dim")
+            td_res.AddCommandLink(UI.TaskDialogCommandLinkId.CommandLink2, "Đóng Hộp Thoại")
+            user_choice = td_res.Show()
+            if user_choice == UI.TaskDialogResult.CommandLink1:
+                open_log_file()
             self.Close()
 
         except Exception as ex:
