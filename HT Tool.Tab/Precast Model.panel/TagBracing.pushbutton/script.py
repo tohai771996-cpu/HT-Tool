@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """
 HT Tool - Auto Tag Bracing Props (Center-Aligned Family)
 Tự động gắn & căn giữa tag cây chống (Bracing Props) với giao diện người dùng:
@@ -49,6 +49,27 @@ from Autodesk.Revit.UI.Selection import (
 
 from pyrevit import revit, forms
 
+# Self-healing WPF Window patch for pyRevit v7 (Lesson 10)
+try:
+    if hasattr(forms, "WPFWindow"):
+        _orig_contrast = getattr(forms.WPFWindow, "apply_contrast_foregrounds", None)
+        if _orig_contrast:
+            def _safe_contrast(self):
+                try:
+                    res = self.Resources
+                    if res:
+                        fg = res["pyRevitWindowForegroundBrush"]
+                        bg = res["pyRevitWindowBackgroundBrush"]
+                        if fg is None or not hasattr(fg, "Color") or bg is None or not hasattr(bg, "Color"):
+                            return
+                        _orig_contrast(self)
+                except Exception:
+                    pass
+            forms.WPFWindow.apply_contrast_foregrounds = _safe_contrast
+except Exception:
+    pass
+
+
 
 CONFIG_FILE = os.path.join(os.path.dirname(__file__), "config.json")
 DEFAULT_CONFIG = {
@@ -84,6 +105,21 @@ def save_config(config):
         pass
 
 
+
+def get_type_name(elem):
+    if not elem: return ""
+    try:
+        p = elem.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
+        if p and p.AsString(): return p.AsString()
+    except Exception: pass
+    try:
+        from Autodesk.Revit.DB import Element
+        val = Element.Name.__get__(elem)
+        if val: return val
+    except Exception: pass
+    try: return elem.Name
+    except Exception: return ""
+
 def get_prop_tag_symbols(doc):
     """
     Lấy danh sách các FamilySymbol thuộc Category OST_GenericModelTags
@@ -100,8 +136,7 @@ def get_prop_tag_symbols(doc):
     for sym in collector:
         fam_name = sym.FamilyName
         if "PROP" in fam_name.upper():
-            type_p = sym.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
-            type_name = type_p.AsString() if type_p else sym.Name
+            type_name = get_type_name(sym)
             display_name = "{} : {}".format(fam_name, type_name)
             symbols_map[display_name] = sym
 
@@ -109,8 +144,7 @@ def get_prop_tag_symbols(doc):
     if not symbols_map:
         for sym in collector:
             fam_name = sym.FamilyName
-            type_p = sym.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
-            type_name = type_p.AsString() if type_p else sym.Name
+            type_name = get_type_name(sym)
             display_name = "{} : {}".format(fam_name, type_name)
             symbols_map[display_name] = sym
 
@@ -137,7 +171,7 @@ def get_prop_geom_info(prop, view):
     Trích xuất hình học 2D của cây chống:
     - p0: Điểm liên kết tại chân tường
     - p1: Điểm đế cây chống dưới sàn
-    - v: Vector từ p0 đến p1
+    - v: Vector từ p0 đến p1 trong mặt phẳng view
     - facing: Vector pháp tuyến vuông góc (FacingOrientation)
     - norm_ang: Góc xoay chuẩn drafting trong khoảng (-pi/2, pi/2]
     """
@@ -151,23 +185,44 @@ def get_prop_geom_info(prop, view):
     opt.IncludeNonVisibleObjects = True
     geom = prop.get_Geometry(opt)
     
+    vr = getattr(view, "RightDirection", XYZ(1, 0, 0))
+    vu = getattr(view, "UpDirection", XYZ(0, 1, 0))
+    
     target_line = None
+    best_len = 0.0
+    
     if geom:
         for obj in geom:
             if isinstance(obj, GeometryInstance):
                 for iobj in obj.GetInstanceGeometry():
                     if isinstance(iobj, Line):
-                        if h_offset > 0.05 and abs(iobj.Length - h_offset) < 0.1:
-                            target_line = iobj
-                            break
-                        elif iobj.Length > 1.0 and target_line is None:
-                            target_line = iobj
-                if target_line and (h_offset <= 0.05 or abs(target_line.Length - h_offset) < 0.1):
+                        p0_t = iobj.GetEndPoint(0)
+                        p1_t = iobj.GetEndPoint(1)
+                        d_v = p1_t - p0_t
+                        len_2d = math.sqrt((d_v.DotProduct(vr))**2 + (d_v.DotProduct(vu))**2)
+                        if len_2d > 1.0:
+                            if h_offset > 0.05 and abs(len_2d - h_offset) < 0.2:
+                                target_line = iobj
+                                best_len = len_2d
+                                break
+                            elif len_2d > best_len:
+                                best_len = len_2d
+                                target_line = iobj
+                if target_line and (h_offset <= 0.05 or abs(best_len - h_offset) < 0.2):
                     break
             elif isinstance(obj, Line):
-                if h_offset > 0.05 and abs(obj.Length - h_offset) < 0.1:
-                    target_line = obj
-                    break
+                p0_t = obj.GetEndPoint(0)
+                p1_t = obj.GetEndPoint(1)
+                d_v = p1_t - p0_t
+                len_2d = math.sqrt((d_v.DotProduct(vr))**2 + (d_v.DotProduct(vu))**2)
+                if len_2d > 1.0:
+                    if h_offset > 0.05 and abs(len_2d - h_offset) < 0.2:
+                        target_line = obj
+                        best_len = len_2d
+                        break
+                    elif len_2d > best_len:
+                        best_len = len_2d
+                        target_line = obj
 
     loc = prop.Location.Point
     facing = prop.FacingOrientation
@@ -178,6 +233,8 @@ def get_prop_geom_info(prop, view):
         if loc.DistanceTo(p0) > loc.DistanceTo(p1):
             p0, p1 = p1, p0
         v = p1 - p0
+        # Chiếu vector v lên mặt phẳng view (loại bỏ hoàn toàn thành phần vuông góc Z)
+        v = vr * v.DotProduct(vr) + vu * v.DotProduct(vu)
     else:
         length = h_offset if h_offset > 0.1 else 6.56168
         u_along = XYZ(-facing.Y, facing.X, 0)
@@ -185,13 +242,13 @@ def get_prop_geom_info(prop, view):
         p0 = loc
         p1 = loc + v
     
-    raw_ang = math.atan2(v.Y, v.X)
+    raw_ang = math.atan2(v.DotProduct(vu), v.DotProduct(vr))
     
     # Chuẩn hóa góc xoay vào khoảng (-90° đến +90°] theo tiêu chuẩn bản vẽ kỹ thuật
     norm_ang = raw_ang
-    while norm_ang > math.pi / 2.0:
+    while norm_ang > (math.pi / 2.0 + 1e-6):
         norm_ang -= math.pi
-    while norm_ang <= -math.pi / 2.0:
+    while norm_ang <= (-math.pi / 2.0 + 1e-6):
         norm_ang += math.pi
         
     return p0, v, facing, norm_ang
@@ -293,7 +350,7 @@ def main():
         TaskDialog.Show("HT Tool - Tag Bracing", "Không tìm thấy Document hoặc Active View đang mở.")
         return
 
-    # Kiểm tra loại view (chỉ thực hiện trên mặt bằng / plan view)
+    # Tự động nhận diện Mặt bằng nếu người dùng đang đứng ở Sheet
     invalid_view_types = [
         ViewType.ThreeD,
         ViewType.Schedule,
@@ -302,6 +359,36 @@ def main():
         ViewType.Internal,
         ViewType.Rendering
     ]
+    if view.ViewType == ViewType.DrawingSheet:
+        vp_ids = list(view.GetAllViewports())
+        plan_views = []
+        for vpid in vp_ids:
+            vp = doc.GetElement(vpid)
+            v = doc.GetElement(vp.ViewId)
+            if v and v.ViewType not in invalid_view_types:
+                plan_views.append(v)
+        if len(plan_views) == 1:
+            view = plan_views[0]
+        elif len(plan_views) > 1:
+            # Ưu tiên view có chữ BRACING hoặc PLAN
+            bracing_v = [v for v in plan_views if "BRACING" in v.Name.upper()]
+            if len(bracing_v) == 1:
+                view = bracing_v[0]
+            else:
+                names = [v.Name for v in plan_views]
+                sel_name = forms.SelectFromList.show(names, title="Chọn mặt bằng trên Sheet để gắn Tag Bracing:", multiselect=False)
+                if not sel_name:
+                    return
+                view = next((v for v in plan_views if v.Name == sel_name), None)
+                if not view:
+                    return
+        else:
+            TaskDialog.Show(
+                "HT Tool - Tag Bracing",
+                "Không tìm thấy mặt bằng (Plan View) nào trên Sheet '{}'.".format(view.Name)
+            )
+            return
+
     if view.ViewType in invalid_view_types:
         TaskDialog.Show(
             "HT Tool - Tag Bracing",
