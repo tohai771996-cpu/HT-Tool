@@ -3331,13 +3331,13 @@ def create_or_sync_assembly_sheet_from_template(doc, sheet_src, target_asm, sync
     # 2. Sync View Templates, Scales, Detail Numbers, Viewport Types & BoxCenters
     orig_dns_asm = {}
     if clone_detail_number:
-        for _, _, _, vp_dst in paired_vp_records:
-            if vp_dst:
+        for v_src, _, _, vp_dst in paired_vp_records:
+            if vp_dst and v_src and v_src.ViewType != DB.ViewType.Legend:
                 p_dn = vp_dst.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
                 if p_dn:
                     orig_dns_asm[vp_dst.Id] = p_dn.AsString() or ""
-        for idx, (_, _, _, vp_dst) in enumerate(paired_vp_records):
-            if vp_dst:
+        for idx, (v_src, _, _, vp_dst) in enumerate(paired_vp_records):
+            if vp_dst and v_src and v_src.ViewType != DB.ViewType.Legend:
                 try:
                     p_dn = vp_dst.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
                     if p_dn and not p_dn.IsReadOnly:
@@ -3347,7 +3347,7 @@ def create_or_sync_assembly_sheet_from_template(doc, sheet_src, target_asm, sync
 
     for v_src, vp_src, v_dst, vp_dst in paired_vp_records:
         _sync_view_and_viewport_properties(doc, v_src, vp_src, v_dst, vp_dst, f_src=f_src, f_dst=f_dst, src_asm_name=src_asm_name, dst_asm_name=dst_asm_name)
-        if clone_detail_number and vp_src and vp_dst:
+        if clone_detail_number and vp_src and vp_dst and v_src and v_src.ViewType != DB.ViewType.Legend:
             try:
                 p_dn_s = vp_src.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
                 p_dn_d = vp_dst.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
@@ -3639,13 +3639,13 @@ def pair_and_sync_sheet_views(doc, sheet_src, sheet_dst, sync_viewports=True, ta
 
             orig_dns_sh = {}
             if clone_detail_number:
-                for _, _, _, vp_dst in paired_vp_records:
-                    if vp_dst:
+                for v_src, _, _, vp_dst in paired_vp_records:
+                    if vp_dst and v_src and v_src.ViewType != DB.ViewType.Legend:
                         p_dn = vp_dst.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
                         if p_dn:
                             orig_dns_sh[vp_dst.Id] = p_dn.AsString() or ""
-                for idx, (_, _, _, vp_dst) in enumerate(paired_vp_records):
-                    if vp_dst:
+                for idx, (v_src, _, _, vp_dst) in enumerate(paired_vp_records):
+                    if vp_dst and v_src and v_src.ViewType != DB.ViewType.Legend:
                         try:
                             p_dn = vp_dst.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
                             if p_dn and not p_dn.IsReadOnly:
@@ -3655,7 +3655,7 @@ def pair_and_sync_sheet_views(doc, sheet_src, sheet_dst, sync_viewports=True, ta
 
             for v_src, vp_src, v_dst, vp_dst in paired_vp_records:
                 _sync_view_and_viewport_properties(doc, v_src, vp_src, v_dst, vp_dst, f_src=f_src, f_dst=f_dst, src_asm_name=src_asm_name, dst_asm_name=dst_asm_name)
-                if clone_detail_number and vp_src and vp_dst:
+                if clone_detail_number and vp_src and vp_dst and v_src and v_src.ViewType != DB.ViewType.Legend:
                     try:
                         p_dn_s = vp_src.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
                         p_dn_d = vp_dst.get_Parameter(DB.BuiltInParameter.VIEWPORT_DETAIL_NUMBER)
