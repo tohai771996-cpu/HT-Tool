@@ -1,8 +1,8 @@
 title: "Set Panel\nElev"
 author: "Hai To"
 tooltip: |
-  Extracts and writes the Bottom and Top elevations (Z-coordinates) of precast panels (Walls/Instances) into user-selected parameters.
-  - Computes exact geometric bounding box limits.
-  - Supports customizable Prefix and Suffix for Top and Bottom (e.g. T.O.P +3.450, B.O.P ±0.000).
+  Extracts and writes the Bottom and Top elevations of precast panels (Walls/Instances) into user-selected parameters.
+  - Supports Coordinate System Base (Survey Point / Shared AHD/RL, Project Base Point, Internal Origin).
+  - Supports customizable Prefix and Suffix for Top and Bottom (e.g. T.O.P +28.620, B.O.P +22.570).
   - Automatically handles unit conversions and data types (String/Double).
-  - Remembers your parameter and prefix/suffix configurations.
+  - Remembers your coordinate base, parameter, and prefix/suffix configurations.

@@ -3,6 +3,7 @@
 
 - Dynamically selects Parameter mapping via UI.
 - Supports customizable Prefix and Suffix for Top and Bottom elevations.
+- Supports Coordinate System Base (Survey Point / Shared AHD/RL, Project Base Point, Internal Origin).
 - Writes bottom and top Z-coordinates to specified String or Double parameters.
 - Remembers user configurations.
 """
@@ -47,6 +48,35 @@ doc = revit.doc
 uidoc = revit.uidoc
 
 
+def get_elev_ft(doc, pt, coord_base):
+    """Tính toán cao độ Z (feet) theo mốc tọa độ đã chọn.
+    - "shared": Survey Point / Shared Coordinates (AHD / RL)
+    - "pbp": Project Base Point
+    - "internal": Internal Origin (Gốc nội bộ Revit)
+    """
+    if coord_base == "shared":
+        try:
+            pos = doc.ActiveProjectLocation.GetProjectPosition(pt)
+            return pos.Elevation
+        except Exception:
+            pass
+    elif coord_base == "pbp":
+        try:
+            bp = (
+                DB.FilteredElementCollector(doc)
+                .OfCategory(DB.BuiltInCategory.OST_ProjectBasePoint)
+                .FirstElement()
+            )
+            if bp:
+                bbox_bp = bp.get_BoundingBox(None)
+                if bbox_bp:
+                    return pt.Z - bbox_bp.Min.Z
+        except Exception:
+            pass
+    # Mặc định / Internal Origin
+    return pt.Z
+
+
 class ElevConfigWindow(forms.WPFWindow):
     def __init__(self, xaml_path, param_names, config):
         # RULE 12: Clean UTF-8 No BOM load
@@ -58,7 +88,32 @@ class ElevConfigWindow(forms.WPFWindow):
 
         self.confirmed = False
 
-        # Populate Comboboxes
+        # 1. Populate Coordinate Base ComboBox
+        survey_offset_m = 0.0
+        try:
+            pos0 = doc.ActiveProjectLocation.GetProjectPosition(DB.XYZ.Zero)
+            survey_offset_m = pos0.Elevation * 0.3048
+        except Exception:
+            pass
+
+        self.coord_modes = [
+            ("shared", u"Survey Point / Shared (AHD / RL) [Offset: {:+.3f}m]".format(survey_offset_m)),
+            ("pbp", u"Project Base Point"),
+            ("internal", u"Internal Origin (Gốc nội bộ Revit)")
+        ]
+
+        for _, label in self.coord_modes:
+            self.cboCoordBase.Items.Add(label)
+
+        saved_coord = config.get_option("set_elev_coord_base", "shared")
+        sel_idx = 0
+        for idx, (mode_key, _) in enumerate(self.coord_modes):
+            if mode_key == saved_coord:
+                sel_idx = idx
+                break
+        self.cboCoordBase.SelectedIndex = sel_idx
+
+        # 2. Populate Param Comboboxes
         param_names = sorted(list(param_names))
         self.cboTopParam.ItemsSource = param_names
         self.cboBottomParam.ItemsSource = param_names
@@ -94,6 +149,12 @@ class ElevConfigWindow(forms.WPFWindow):
         self.Close()
 
     def _on_run(self, sender, e):
+        sel_idx = self.cboCoordBase.SelectedIndex
+        if 0 <= sel_idx < len(self.coord_modes):
+            self.coord_base = self.coord_modes[sel_idx][0]
+        else:
+            self.coord_base = "shared"
+
         self.top_enabled = bool(self.chkTop.IsChecked)
         self.bottom_enabled = bool(self.chkBottom.IsChecked)
         self.top_param = self.cboTopParam.SelectedItem
@@ -116,10 +177,10 @@ def format_elev_str(val_ft):
     val_m_rounded = round(val_m, 3)
 
     if abs(val_m_rounded) < 0.0001:
-        return "±0.000"
+        return u"±0.000"
     else:
-        # Tự động điền dấu + hoặc - và luôn lấy 3 số lẻ (vd: +3.400)
-        return "{:+.3f}".format(val_m_rounded)
+        # Tự động điền dấu + hoặc - và luôn lấy 3 số lẻ (vd: +22.570)
+        return u"{:+.3f}".format(val_m_rounded)
 
 
 def main():
@@ -171,6 +232,7 @@ def main():
         return
 
     # 4. Save Config
+    config.set_option("set_elev_coord_base", win.coord_base)
     config.set_option("set_elev_top_enabled", win.top_enabled)
     config.set_option("set_elev_bottom_enabled", win.bottom_enabled)
     config.set_option("set_elev_top_param", win.top_param)
@@ -197,8 +259,20 @@ def main():
             if not bbox:
                 continue
 
-            bottom_z = bbox.Min.Z
-            top_z = bbox.Max.Z
+            pt_bottom = DB.XYZ(
+                (bbox.Min.X + bbox.Max.X) * 0.5,
+                (bbox.Min.Y + bbox.Max.Y) * 0.5,
+                bbox.Min.Z
+            )
+            pt_top = DB.XYZ(
+                (bbox.Min.X + bbox.Max.X) * 0.5,
+                (bbox.Min.Y + bbox.Max.Y) * 0.5,
+                bbox.Max.Z
+            )
+
+            # Tính cao độ Z theo hệ tọa độ đã chọn
+            bottom_z = get_elev_ft(doc, pt_bottom, win.coord_base)
+            top_z = get_elev_ft(doc, pt_top, win.coord_base)
 
             wall_updated = False
 
