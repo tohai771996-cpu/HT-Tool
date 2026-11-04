@@ -3,5 +3,6 @@ author: "Hai To"
 tooltip: |
   Extracts and writes the Bottom and Top elevations (Z-coordinates) of precast panels (Walls/Instances) into user-selected parameters.
   - Computes exact geometric bounding box limits.
+  - Supports customizable Prefix and Suffix for Top and Bottom (e.g. T.O.P +3.450, B.O.P ±0.000).
   - Automatically handles unit conversions and data types (String/Double).
-  - Remembers your parameter choices.
+  - Remembers your parameter and prefix/suffix configurations.

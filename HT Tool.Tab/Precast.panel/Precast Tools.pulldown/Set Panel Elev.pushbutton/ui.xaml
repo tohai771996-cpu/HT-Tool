@@ -1,6 +1,6 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Set Panel Elevations" Height="300" Width="420"
+        Title="Set Panel Elevations" Height="410" Width="490"
         WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
         Background="#F8FAFC" Topmost="True">
     <Grid Margin="16">
@@ -8,36 +8,73 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Header -->
-        <StackPanel Grid.Row="0" Margin="0,0,0,16">
+        <StackPanel Grid.Row="0" Margin="0,0,0,12">
             <TextBlock Text="Update Panel Elevations" FontSize="16" FontWeight="Bold" Foreground="#0F172A"/>
-            <TextBlock Text="Select parameters to write Top and Bottom Z-coordinates." FontSize="12" Foreground="#64748B" Margin="0,4,0,0"/>
+            <TextBlock Text="Ghi cao độ đỉnh (Top) và đáy (Bottom) vào Parameter kèm Tiền tố / Hậu tố." FontSize="12" Foreground="#64748B" Margin="0,4,0,0"/>
         </StackPanel>
 
         <!-- Content -->
-        <GroupBox Grid.Row="1" Header="Elevation Mapping" Foreground="#334155" FontWeight="SemiBold" Padding="12" Margin="0,0,0,16">
-            <Grid Margin="0,8,0,0">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                </Grid.RowDefinitions>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
+        <GroupBox Grid.Row="1" Header="Elevation Mapping &amp; Format" Foreground="#334155" FontWeight="SemiBold" Padding="12" Margin="0,0,0,12">
+            <StackPanel>
+                <!-- TOP ELEVATION SECTION -->
+                <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <CheckBox x:Name="chkTop" Grid.Column="0" Content="Top Elevation:" IsChecked="True" FontWeight="SemiBold" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                    <ComboBox x:Name="cboTopParam" Grid.Column="1" VerticalAlignment="Center" Height="26"/>
+                </Grid>
 
-                <CheckBox x:Name="chkTop" Grid.Row="0" Grid.Column="0" Content="Top Elevation:" IsChecked="True" FontWeight="SemiBold" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,12,12"/>
-                <ComboBox x:Name="cboTopParam" Grid.Row="0" Grid.Column="1" VerticalAlignment="Center" Height="26" Margin="0,0,0,12"/>
+                <Grid Margin="24,0,0,12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="Prefix:" VerticalAlignment="Center" Foreground="#475569" FontSize="11" Margin="0,0,6,0"/>
+                    <TextBox x:Name="txtTopPrefix" Grid.Column="1" Height="24" VerticalContentAlignment="Center" Padding="4,0" Margin="0,0,12,0" ToolTip="Tiền tố cho cao độ Đỉnh, ví dụ: T.O.P hoặc RL "/>
+                    <TextBlock Grid.Column="2" Text="Suffix:" VerticalAlignment="Center" Foreground="#475569" FontSize="11" Margin="0,0,6,0"/>
+                    <TextBox x:Name="txtTopSuffix" Grid.Column="3" Height="24" VerticalContentAlignment="Center" Padding="4,0" ToolTip="Hậu tố cho cao độ Đỉnh, ví dụ: (TOP) hoặc m"/>
+                </Grid>
 
-                <CheckBox x:Name="chkBottom" Grid.Row="1" Grid.Column="0" Content="Bottom Elev:" IsChecked="True" FontWeight="SemiBold" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                <ComboBox x:Name="cboBottomParam" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" Height="26"/>
-            </Grid>
+                <Separator Background="#E2E8F0" Margin="0,0,0,10"/>
+
+                <!-- BOTTOM ELEVATION SECTION -->
+                <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <CheckBox x:Name="chkBottom" Grid.Column="0" Content="Bottom Elev:" IsChecked="True" FontWeight="SemiBold" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                    <ComboBox x:Name="cboBottomParam" Grid.Column="1" VerticalAlignment="Center" Height="26"/>
+                </Grid>
+
+                <Grid Margin="24,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="Prefix:" VerticalAlignment="Center" Foreground="#475569" FontSize="11" Margin="0,0,6,0"/>
+                    <TextBox x:Name="txtBottomPrefix" Grid.Column="1" Height="24" VerticalContentAlignment="Center" Padding="4,0" Margin="0,0,12,0" ToolTip="Tiền tố cho cao độ Đáy, ví dụ: B.O.P hoặc F.F.L "/>
+                    <TextBlock Grid.Column="2" Text="Suffix:" VerticalAlignment="Center" Foreground="#475569" FontSize="11" Margin="0,0,6,0"/>
+                    <TextBox x:Name="txtBottomSuffix" Grid.Column="3" Height="24" VerticalContentAlignment="Center" Padding="4,0" ToolTip="Hậu tố cho cao độ Đáy, ví dụ: (BOT) hoặc m"/>
+                </Grid>
+            </StackPanel>
         </GroupBox>
 
+        <!-- Help Note -->
+        <TextBlock Grid.Row="2" Text="* Lưu ý: Tiền tố &amp; Hậu tố chỉ áp dụng khi ghi vào Parameter dạng Text (String)." FontSize="11" FontStyle="Italic" Foreground="#64748B" Margin="4,0,0,12"/>
+
         <!-- Action Buttons -->
-        <Grid Grid.Row="2">
+        <Grid Grid.Row="3">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="12"/>
