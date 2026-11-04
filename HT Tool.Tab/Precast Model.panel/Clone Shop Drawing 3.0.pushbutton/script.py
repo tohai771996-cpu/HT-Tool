@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Clone Precast Shop Drawing (Template Sheet/View -> Target Assemblies/Sheets/Views).
 
 Full A-to-Z Precast Shop Drawing Cloner:
@@ -2402,6 +2402,7 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
             "is_fam": isinstance(el, DB.FamilyInstance),
             "is_group": isinstance(el, DB.Group),
             "is_fill": isinstance(el, DB.FilledRegion),
+            "is_text": isinstance(el, DB.TextNote),
         })
 
     src_center_u = (ctx_src["min_u"] + ctx_src["max_u"]) * 0.5
@@ -2441,59 +2442,63 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
             # Guard P0-4: Element count mismatch from CopyElements
             pass
 
-        # Upgrade 2: Geometric & Signature 1-to-1 mapping between ids_to_copy and pasted_list
-        src_sigs = []
-        for s_idx, s_eid in enumerate(ids_to_copy):
-            s_el = doc.GetElement(s_eid)
-            s_cls = type(s_el).__name__ if s_el else ""
-            s_tid = get_id_val(s_el.GetTypeId()) if s_el and hasattr(s_el, "GetTypeId") else -1
-            s_cid = get_id_val(s_el.Category.Id) if s_el and s_el.Category else -1
-            s_b = src_bounds[s_idx]
-            src_sigs.append({
-                "idx": s_idx, "eid": s_eid, "el": s_el,
-                "cls": s_cls, "type_id": s_tid, "cat_id": s_cid,
-                "u_mid": s_b["u_mid"], "v_mid": s_b["v_mid"],
-                "span_u": s_b["u1"] - s_b["u0"], "span_v": s_b["v1"] - s_b["v0"]
-            })
+        # Upgrade 2: 1-to-1 mapping (CopyElements guarantees exact index alignment when counts match)
+        if len(pasted_list) == len(ids_to_copy):
+            matched_src = {i: i for i in range(len(pasted_list))}
+            src_to_dst = {i: i for i in range(len(pasted_list))}
+        else:
+            # Fallback for rare cases where CopyElements created different count of elements:
+            src_sigs = []
+            for s_idx, s_eid in enumerate(ids_to_copy):
+                s_el = doc.GetElement(s_eid)
+                s_cls = type(s_el).__name__ if s_el else ""
+                s_tid = get_id_val(s_el.GetTypeId()) if s_el and hasattr(s_el, "GetTypeId") else -1
+                s_cid = get_id_val(s_el.Category.Id) if s_el and s_el.Category else -1
+                s_b = src_bounds[s_idx]
+                s_txt = getattr(s_el, "Text", "").strip() if isinstance(s_el, DB.TextNote) else ""
+                src_sigs.append({
+                    "idx": s_idx, "eid": s_eid, "el": s_el,
+                    "cls": s_cls, "type_id": s_tid, "cat_id": s_cid,
+                    "text": s_txt,
+                    "u_mid": s_b["u_mid"], "v_mid": s_b["v_mid"],
+                    "span_u": s_b["u1"] - s_b["u0"], "span_v": s_b["v1"] - s_b["v0"]
+                })
 
-        matched_src = {}
-        unmatched_src = set(range(len(ids_to_copy)))
-        for d_idx, d_eid in enumerate(pasted_list):
-            d_el = doc.GetElement(d_eid)
-            d_cls = type(d_el).__name__ if d_el else ""
-            d_tid = get_id_val(d_el.GetTypeId()) if d_el and hasattr(d_el, "GetTypeId") else -1
-            d_cid = get_id_val(d_el.Category.Id) if d_el and d_el.Category else -1
-            d_uv = _get_2d_element_uv_bounds(doc, d_el, view_dst, vr_d, vu_d)
+            matched_src = {}
+            unmatched_src = set(range(len(ids_to_copy)))
+            for d_idx, d_eid in enumerate(pasted_list):
+                d_el = doc.GetElement(d_eid)
+                d_cls = type(d_el).__name__ if d_el else ""
+                d_tid = get_id_val(d_el.GetTypeId()) if d_el and hasattr(d_el, "GetTypeId") else -1
+                d_cid = get_id_val(d_el.Category.Id) if d_el and d_el.Category else -1
+                d_txt = getattr(d_el, "Text", "").strip() if isinstance(d_el, DB.TextNote) else ""
 
-            cands = [src_sigs[i] for i in unmatched_src if src_sigs[i]["cls"] == d_cls]
-            if not cands:
-                cands = [src_sigs[i] for i in unmatched_src]
+                cands = []
+                if isinstance(d_el, DB.TextNote) and d_txt:
+                    cands = [src_sigs[i] for i in unmatched_src if src_sigs[i]["text"] == d_txt]
+                if not cands:
+                    cands = [src_sigs[i] for i in unmatched_src if src_sigs[i]["cls"] == d_cls]
+                if not cands:
+                    cands = [src_sigs[i] for i in unmatched_src]
 
-            if cands:
-                def _score(s):
-                    sc = 0.0
-                    if s["type_id"] == d_tid and d_tid != -1:
-                        sc -= 30.0
-                    if s["cat_id"] == d_cid and d_cid != -1:
-                        sc -= 15.0
-                    if d_uv:
-                        d_u_mid = 0.5 * (d_uv[0] + d_uv[1])
-                        d_v_mid = 0.5 * (d_uv[2] + d_uv[3])
-                        s_rel_u = (s["u_mid"] - src_center_u) / (ctx_src["span_u"] or 1.0)
-                        s_rel_v = (s["v_mid"] - src_center_v) / (ctx_src["span_v"] or 1.0)
-                        d_rel_u = (d_u_mid - dst_center_u) / (ctx_dst["span_u"] or 1.0)
-                        d_rel_v = (d_v_mid - dst_center_v) / (ctx_dst["span_v"] or 1.0)
-                        geo_dist = math.sqrt((s_rel_u - d_rel_u)**2 + (s_rel_v - d_rel_v)**2)
-                        sc += geo_dist * 10.0
-                    sc += abs(s["idx"] - d_idx) * 0.05
-                    return sc
-                best = min(cands, key=_score)
-                matched_src[d_idx] = best["idx"]
-                unmatched_src.remove(best["idx"])
-            else:
-                matched_src[d_idx] = d_idx if d_idx < len(ids_to_copy) else 0
+                if cands:
+                    def _score(s):
+                        sc = 0.0
+                        if s["type_id"] == d_tid and d_tid != -1:
+                            sc -= 30.0
+                        if s["cat_id"] == d_cid and d_cid != -1:
+                            sc -= 15.0
+                        if s["text"] and s["text"] == d_txt:
+                            sc -= 100.0
+                        sc += abs(s["idx"] - d_idx) * 0.05
+                        return sc
+                    best = min(cands, key=_score)
+                    matched_src[d_idx] = best["idx"]
+                    unmatched_src.remove(best["idx"])
+                else:
+                    matched_src[d_idx] = d_idx if d_idx < len(ids_to_copy) else 0
 
-        src_to_dst = {s_idx: d_idx for d_idx, s_idx in matched_src.items()}
+            src_to_dst = {s_idx: d_idx for d_idx, s_idx in matched_src.items()}
 
         # 1. Detect and correct any in-plane rotation introduced by CopyElements (standalone curves, Groups, FamilyInstances, FilledRegions)
         delta_ang = 0.0
@@ -2544,7 +2549,7 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
         def _is_solo_anchor(d_idx):
             s_idx = matched_src.get(d_idx, d_idx)
             b = src_bounds[s_idx]
-            return b["is_cg"] or b["is_fam"] or b["is_group"] or b["is_fill"]
+            return b["is_cg"] or b["is_fam"] or b["is_group"] or b["is_fill"] or b.get("is_text", False)
 
         for i in range(n_items):
             if visited[i]:
