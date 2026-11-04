@@ -1,9 +1,9 @@
-title: "Clone Shop\nDrawing v2.0"
+title: "Clone Shop\nDrawing v3.0"
 author: "Hai To"
 tooltip: |
-  [Phiên bản 2.0] Sao chép thông minh toàn bộ cấu trúc Bản vẽ Mẫu sang Bản vẽ Mới (Sheet-to-Sheets / View-to-Views):
-  - Tự động học vị trí tầng Dim (bám mép tấm bê tông), kiểu DimType và đối tượng đo.
-  - Sao chép nguyên vẹn Dim Text (Prefix, Suffix, Above, Below, Override) và vị trí kéo lệch chữ Dim.
-  - Tự động gắn lại Nhãn Tag phụ kiện (IndependentTag + Leader/Elbow) và Spot Elevations (TOP/BOP).
-  - Sao chép TextNote, Ký hiệu 2D theo 9 vùng neo (9-Zone Anchor) tự co giãn theo kích thước tấm mới.
-  - Đồng bộ vị trí Khung Viewport, Tỷ lệ và View Template trên Sheet.
+  [Phiên bản 3.0] Tối ưu hóa toàn diện:
+  - Khớp nối hình học 2D chính xác tuyệt đối (Geometric UV matching, khử lệch xoay View C-C, B-B).
+  - Rollback an toàn thông minh khi Clean Existing gặp sự cố (bảo toàn 100% chú thích cũ).
+  - Bảo toàn Detail Number trên Sheet đích (tránh kẹt tên _TMP_ khi trùng số).
+  - Hệ thống ghi log cá nhân hóa tại %LOCALAPPDATA% (chống nghẽn file trên ổ mạng Z:).
+  - Tự động tạo Sheet + Views, sao chép trọn gói Dim, Tag, Spot, 2D Notes.
