@@ -437,7 +437,7 @@ class AssemblyRowModel(object):
         import Autodesk.Revit.DB as DB
         self.asm = asm
         self.doc = asm.Document
-        self.IsChecked = True
+        self.IsChecked = False
         self.ElementId = asm.Id
         self.titleblocks = list(titleblocks) if titleblocks else []
         
@@ -530,6 +530,23 @@ class AssemblyManagerWindow(forms.WPFWindow):
             self.project_revisions = project_revisions
         
         self.lvAssemblies.ItemsSource = self.displayed_rows
+
+        # Nếu người dùng đã chọn sẵn Assembly trong Revit trước khi mở tool, chỉ tick các Assembly đó
+        try:
+            from pyrevit import revit
+            if revit.uidoc:
+                sel_ids = set(eid.IntegerValue for eid in revit.uidoc.Selection.GetElementIds())
+                if sel_ids:
+                    for r in self.all_rows:
+                        if r.ElementId.IntegerValue in sel_ids:
+                            r.IsChecked = True
+                        elif hasattr(r, "asm") and r.asm:
+                            member_ids = set(mid.IntegerValue for mid in r.asm.GetMemberIds())
+                            if member_ids.intersection(sel_ids):
+                                r.IsChecked = True
+        except Exception:
+            pass
+
         self.update_kpi()
         self.populate_revision_combo()
         
@@ -719,6 +736,11 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.run_in_revit(do_refresh, "Refresh Assemblies")
 
     def post_refresh_done(self, new_rows, new_revs=None):
+        prev_checked_ids = set(r.ElementId.IntegerValue for r in self.all_rows if getattr(r, 'IsChecked', False))
+        if prev_checked_ids:
+            for r in new_rows:
+                if r.ElementId.IntegerValue in prev_checked_ids:
+                    r.IsChecked = True
         self.all_rows = new_rows
         if new_revs is not None:
             self.project_revisions = new_revs
