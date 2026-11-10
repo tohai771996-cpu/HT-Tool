@@ -3092,21 +3092,43 @@ def _sync_sheet_titleblocks(doc, sheet_src, sheet_dst):
 
 def _sync_sheet_schedules(doc, sheet_src, sheet_dst, target_asm):
     """Creates or syncs all ScheduleSheetInstances (Part List, Wall Schedule, etc.) from `sheet_src` onto `sheet_dst`,
-    including Schedule View Templates, Column Widths, and exact Sheet Coordinates.
+    including Schedule ViewName (Name), Header Title, View Templates, Column Widths, and exact Sheet Coordinates.
     """
     if not sheet_src or not sheet_dst:
         return
+
+    asm_src = _get_sheet_assembly(doc, sheet_src)
+    asm_dst = target_asm or _get_sheet_assembly(doc, sheet_dst)
+    src_asm_name = get_assembly_type_name(asm_src) if asm_src else (sheet_src.SheetNumber or "").strip()
+    dst_asm_name = get_assembly_type_name(asm_dst) if asm_dst else (sheet_dst.SheetNumber or "").strip()
+    asm_dst_id_val = get_id_val(asm_dst.Id) if asm_dst else -1
 
     existing_ssi_dst = [
         ssi for ssi in DB.FilteredElementCollector(doc, sheet_dst.Id).OfClass(DB.ScheduleSheetInstance).ToElements()
         if not getattr(ssi, "IsTitleblockRevisionSchedule", False)
     ]
     existing_sched_by_cat = {}
+    placed_sched_ids = set()
     for ssi_d in existing_ssi_dst:
         sch_d = doc.GetElement(ssi_d.ScheduleId)
         if sch_d and isinstance(sch_d, DB.ViewSchedule):
             cid = get_id_val(sch_d.Definition.CategoryId) if sch_d.Definition else -1
             existing_sched_by_cat[cid] = (ssi_d, sch_d)
+            placed_sched_ids.add(get_id_val(sch_d.Id))
+
+    unplaced_asm_scheds_by_cat = {}
+    all_asm_dst_scheds = []
+    if asm_dst_id_val > 0:
+        for sch in DB.FilteredElementCollector(doc).OfClass(DB.ViewSchedule).WhereElementIsNotElementType().ToElements():
+            if getattr(sch, "IsTitleblockRevisionSchedule", False) or getattr(sch, "IsInternalKeynoteSchedule", False):
+                continue
+            p_asm = sch.get_Parameter(DB.BuiltInParameter.VIEW_ASSOCIATED_ASSEMBLY_INSTANCE_ID)
+            if p_asm and get_id_val(p_asm.AsElementId()) == asm_dst_id_val:
+                all_asm_dst_scheds.append(sch)
+                if get_id_val(sch.Id) not in placed_sched_ids:
+                    cid = get_id_val(sch.Definition.CategoryId) if sch.Definition else -1
+                    if cid not in unplaced_asm_scheds_by_cat:
+                        unplaced_asm_scheds_by_cat[cid] = sch
 
     ssi_list_src = [
         ssi for ssi in DB.FilteredElementCollector(doc, sheet_src.Id).OfClass(DB.ScheduleSheetInstance).ToElements()
@@ -3131,16 +3153,22 @@ def _sync_sheet_schedules(doc, sheet_src, sheet_dst, target_asm):
                 ssi_dst.Point = ssi_src.Point
             except Exception:
                 pass
-        elif target_asm:
+        elif is_asm_sched and cid_val in unplaced_asm_scheds_by_cat:
+            sched_dst = unplaced_asm_scheds_by_cat.pop(cid_val)
+            try:
+                ssi_dst = DB.ScheduleSheetInstance.Create(doc, sheet_dst.Id, sched_dst.Id, ssi_src.Point)
+            except Exception:
+                ssi_dst = None
+        elif asm_dst:
             try:
                 if is_asm_sched:
                     sname_low = (sched_src.Name or "").lower()
                     if "material" in sname_low or "takeoff" in sname_low:
-                        sched_dst = DB.AssemblyViewUtils.CreateMaterialTakeoff(doc, target_asm.Id)
+                        sched_dst = DB.AssemblyViewUtils.CreateMaterialTakeoff(doc, asm_dst.Id)
                     elif cat_id == DB.ElementId.InvalidElementId or "part list" in sname_low:
-                        sched_dst = DB.AssemblyViewUtils.CreatePartList(doc, target_asm.Id)
+                        sched_dst = DB.AssemblyViewUtils.CreatePartList(doc, asm_dst.Id)
                     else:
-                        sched_dst = DB.AssemblyViewUtils.CreateSingleCategorySchedule(doc, target_asm.Id, cat_id)
+                        sched_dst = DB.AssemblyViewUtils.CreateSingleCategorySchedule(doc, asm_dst.Id, cat_id)
                 else:
                     sched_dst = sched_src
 
@@ -3150,18 +3178,93 @@ def _sync_sheet_schedules(doc, sheet_src, sheet_dst, target_asm):
                 sched_dst = None
 
         if sched_dst and get_id_val(sched_dst.Id) != get_id_val(sched_src.Id):
+            # 1. Sync View Template
             if sched_src.ViewTemplateId != DB.ElementId.InvalidElementId:
                 try:
                     sched_dst.ViewTemplateId = sched_src.ViewTemplateId
                 except Exception:
                     pass
+
+            # 2. Sync Schedule ViewName (sched_dst.Name)
+            raw_sname = (sched_src.Name or "").strip()
+            if raw_sname:
+                if src_asm_name and dst_asm_name and src_asm_name.lower() in raw_sname.lower():
+                    target_sname = re.sub(re.escape(src_asm_name), dst_asm_name, raw_sname, flags=re.IGNORECASE)
+                else:
+                    target_sname = raw_sname
+
+                if (sched_dst.Name or "").strip() != target_sname:
+                    # Free up target_sname if another unplaced schedule of the same assembly is squatting on it
+                    for other_sch in all_asm_dst_scheds:
+                        if get_id_val(other_sch.Id) != get_id_val(sched_dst.Id):
+                            if (other_sch.Name or "").strip().lower() == target_sname.lower():
+                                try:
+                                    other_sch.Name = "{}_unused_{}".format(target_sname, get_id_val(other_sch.Id))
+                                except Exception:
+                                    pass
+
+                    renamed = False
+                    try:
+                        sched_dst.Name = target_sname
+                        renamed = True
+                    except Exception:
+                        pass
+
+                    if not renamed and dst_asm_name and dst_asm_name.lower() not in target_sname.lower():
+                        try:
+                            sched_dst.Name = "{} - {}".format(target_sname, dst_asm_name)
+                            renamed = True
+                        except Exception:
+                            pass
+
+                    if not renamed:
+                        for suf in range(1, 50):
+                            try:
+                                sched_dst.Name = "{}_{}".format(target_sname, suf)
+                                break
+                            except Exception:
+                                pass
+
+            # 3. Sync Title on Sheet (VIEW_DESCRIPTION)
+            try:
+                p_desc_s = sched_src.get_Parameter(DB.BuiltInParameter.VIEW_DESCRIPTION)
+                p_desc_d = sched_dst.get_Parameter(DB.BuiltInParameter.VIEW_DESCRIPTION)
+                if p_desc_s and p_desc_d and not p_desc_d.IsReadOnly:
+                    desc_val = p_desc_s.AsString()
+                    if desc_val is not None:
+                        if src_asm_name and dst_asm_name and src_asm_name.lower() in desc_val.lower():
+                            desc_val = re.sub(re.escape(src_asm_name), dst_asm_name, desc_val, flags=re.IGNORECASE)
+                        p_desc_d.Set(desc_val)
+            except Exception:
+                pass
+
+            # 4. Sync Header Text & Column Widths
             try:
                 doc.Regenerate()
-                bsd_s = sched_src.GetTableData().GetSectionData(DB.SectionType.Body)
-                bsd_d = sched_dst.GetTableData().GetSectionData(DB.SectionType.Body)
-                n_cols = min(bsd_s.NumberOfColumns, bsd_d.NumberOfColumns)
-                for c in range(n_cols):
-                    bsd_d.SetColumnWidth(c, bsd_s.GetColumnWidth(c))
+                td_s = sched_src.GetTableData()
+                td_d = sched_dst.GetTableData()
+                if td_s and td_d:
+                    hd_s = td_s.GetSectionData(DB.SectionType.Header)
+                    hd_d = td_d.GetSectionData(DB.SectionType.Header)
+                    if hd_s and hd_d and hd_s.NumberOfRows > 0 and hd_s.NumberOfColumns > 0 and hd_d.NumberOfRows > 0 and hd_d.NumberOfColumns > 0:
+                        ht_s = sched_src.GetCellText(DB.SectionType.Header, 0, 0)
+                        if ht_s:
+                            if src_asm_name and dst_asm_name and src_asm_name.lower() in ht_s.lower():
+                                target_ht = re.sub(re.escape(src_asm_name), dst_asm_name, ht_s, flags=re.IGNORECASE)
+                            else:
+                                target_ht = ht_s
+                            if sched_dst.GetCellText(DB.SectionType.Header, 0, 0) != target_ht:
+                                try:
+                                    hd_d.SetCellText(0, 0, target_ht)
+                                except Exception:
+                                    pass
+
+                    bsd_s = td_s.GetSectionData(DB.SectionType.Body)
+                    bsd_d = td_d.GetSectionData(DB.SectionType.Body)
+                    if bsd_s and bsd_d:
+                        n_cols = min(bsd_s.NumberOfColumns, bsd_d.NumberOfColumns)
+                        for c in range(n_cols):
+                            bsd_d.SetColumnWidth(c, bsd_s.GetColumnWidth(c))
             except Exception:
                 pass
 

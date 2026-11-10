@@ -151,7 +151,7 @@
                               Content="Đường Dim, Vị trí tầng Dim &amp; Chữ Dim (Prefix/Suffix/Offset)"
                               FontWeight="SemiBold" Foreground="#0F172A"/>
                     <CheckBox x:Name="chkSyncViewports" IsChecked="True" Margin="0,3"
-                              Content="Tạo Sheet &amp; Views mới (nếu chưa có) + Đồng bộ vị trí Viewport"
+                              Content="Tạo Sheet &amp; Views mới (nếu chưa có) + Đồng bộ Viewport &amp; ViewName Schedule"
                               Foreground="#0284C7" FontWeight="SemiBold"/>
 
                     <CheckBox x:Name="chkCloneTags" IsChecked="True" Margin="0,3"
