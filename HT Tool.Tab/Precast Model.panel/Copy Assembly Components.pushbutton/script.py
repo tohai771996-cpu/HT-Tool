@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""HPCE - Copy Assembly Components (3D Precast Cloner)
+"""HPCE - Copy Assembly & Wall Components (3D Precast Cloner)
 Sao chep thong minh cac cau kien phu kien 3D (Cast-in Plate, Lifter, Ferrule,
-Void Tube, Grout Tube, Bracing Prop...) tu mot Precast Assembly sang mot hoac
-nhieu Assembly / Tuong dich theo he truc dia phuong 3D & Curvilinear (Tuong Thang
-& Tuong Cong Arc) tu dong.
+Void Tube, Grout Tube, Bracing Prop...) tu mot Precast Assembly / Tuong nguon
+sang mot hoac nhieu Assembly hoac Tuong le (chua tao Assembly) theo he truc
+dia phuong 3D & Curvilinear (Tuong Thang & Tuong Cong Arc) tu dong.
 """
 
 import os
@@ -180,6 +180,22 @@ def get_safe_view_for_refplane(doc):
     return av
 
 
+def build_host_to_components_map(doc):
+    """Build a fast lookup {host_element_id_int: [FamilyInstance, ...]} for standalone walls."""
+    host_map = {}
+    for fi in DB.FilteredElementCollector(doc).OfClass(DB.FamilyInstance).WhereElementIsNotElementType():
+        try:
+            if is_void_or_ignored_component(fi):
+                continue
+            h = fi.Host
+            if h is not None:
+                hid = h.Id.IntegerValue
+                host_map.setdefault(hid, []).append(fi)
+        except Exception:
+            pass
+    return host_map
+
+
 # ==============================================================================
 # 2. UNIVERSAL 3D & CURVILINEAR (STRAIGHT + ARC WALL) COORDINATE ENGINE
 # ==============================================================================
@@ -228,7 +244,7 @@ def extract_solid_points_and_faces(host_elem):
     return pts, planar_faces, cyl_faces
 
 
-def get_host_and_frame(doc, asm_or_host):
+def get_host_and_frame(doc, asm_or_host, host_comps_map=None):
     """Compute Universal 3D / Curvilinear coordinate frame (u, v, w) for an
     AssemblyInstance or standalone Wall (Straight Line OR Curved Arc) / Column.
     """
@@ -263,6 +279,16 @@ def get_host_and_frame(doc, asm_or_host):
                     el = doc.GetElement(mid)
                     if isinstance(el, DB.FamilyInstance) and not is_void_or_ignored_component(el):
                         components.append(el)
+        if not components and host_comps_map is not None:
+            components = list(host_comps_map.get(host.Id.IntegerValue, []))
+        elif not components:
+            # Find any FamilyInstances hosted directly on this standalone wall
+            for fi in DB.FilteredElementCollector(doc).OfClass(DB.FamilyInstance).WhereElementIsNotElementType():
+                try:
+                    if fi.Host and fi.Host.Id.IntegerValue == host.Id.IntegerValue and not is_void_or_ignored_component(fi):
+                        components.append(fi)
+                except Exception:
+                    pass
 
     if not host:
         return None
@@ -286,7 +312,6 @@ def get_host_and_frame(doc, asm_or_host):
         nz = 1.0 if arc.Normal.Z >= 0 else -1.0
         t0 = DB.XYZ(0.0, 0.0, nz).CrossProduct(v0).Normalize()
 
-        # Determine radial_sign (+1 outward or -1 inward) for AS-CAST normal ev
         radial_sign = -1.0 if nz > 0 else 1.0
         if components:
             vote = 0.0
@@ -316,7 +341,6 @@ def get_host_and_frame(doc, asm_or_host):
             vs.append(v_val)
             ws.append(p.Z)
 
-        # Representative mid-arc tangent wx and normal wy for UI display
         mid_ang = 0.5 * (arc.Length / r0)
         er_mid = (v0 * math.cos(mid_ang) + t0 * math.sin(mid_ang)).Normalize()
         wy_mid = er_mid * radial_sign
@@ -613,7 +637,6 @@ def place_single_component_3d(doc, el_src, f_src, f_dst, mode="9zone", copy_para
             best_face = min(cands, key=lambda f: abs((pt_d - f.Origin).DotProduct(f.FaceNormal)))
             n_f = best_face.FaceNormal
             fd = (pt_d - best_face.Origin).DotProduct(n_f)
-            # If target is curved and component is far from planar end faces, use Tier 3 instead
             if not f_dst.get("is_curved") or abs(fd) <= 0.016:
                 pt_proj = pt_d - n_f * fd
                 try:
@@ -670,7 +693,9 @@ def copy_components_to_targets(
     overwrite_dup=False,
     log_fn=None,
 ):
-    """Execute batch 3D component copying from src_frame to multiple target_frames."""
+    """Execute batch 3D component copying from src_frame to multiple target_frames
+    (supports both Assembly targets and standalone Wall/Column targets).
+    """
     def _log(msg):
         if log_fn:
             log_fn(msg)
@@ -706,7 +731,10 @@ def copy_components_to_targets(
         host_d = tf.get("host")
         t_label = get_assembly_mark_or_name(doc, asm_d) if asm_d else ("Wall_" + str(host_d.Id.IntegerValue))
         shape_tag = "Curved Arc" if tf.get("is_curved") else "Straight"
-        _log("--- Dang xu ly Dich: {} ({}, Host ID: {}) ---".format(t_label, shape_tag, host_d.Id.IntegerValue))
+        kind_tag = "Assembly" if asm_d else "Tuong le (No Assembly)"
+        _log("--- Dang xu ly Dich: {} [{}, {}, Host ID: {}] ---".format(
+            t_label, kind_tag, shape_tag, host_d.Id.IntegerValue
+        ))
 
         existing_comps = list(tf.get("components", []))
         created_ids = []
@@ -818,7 +846,7 @@ def protect_assembly_type_names_post_commit(doc, target_frames, existing_asm_typ
 
 
 # ==============================================================================
-# 3. WPF VIEW MODELS (INotifyPropertyChanged)
+# 3. WPF VIEW MODELS (SUPPORTS BOTH ASSEMBLIES AND STANDALONE WALLS)
 # ==============================================================================
 class BindableItem(INotifyPropertyChanged):
     def __init__(self):
@@ -842,23 +870,75 @@ class BindableItem(INotifyPropertyChanged):
 
 
 class AssemblyItem(BindableItem):
-    def __init__(self, doc, asm, frame):
+    """Unified ViewModel item representing EITHER a Precast Assembly OR a standalone Wall/Column."""
+    def __init__(self, doc, elem, frame=None, host_comps_map=None):
         BindableItem.__init__(self)
-        self.asm = asm
-        self.frame = frame
-        self.asm_id = asm.Id.IntegerValue
-        self.name = get_assembly_mark_or_name(doc, asm)
-        host = frame["host"]
-        l_mm = int(round(frame["span_u"] * FT_TO_MM))
-        h_mm = int(round(frame["span_w"] * FT_TO_MM))
-        t_mm = int(round(frame["span_v"] * FT_TO_MM))
-        comp_cnt = len(frame["components"])
-        arc_tag = " | CONG R={}mm".format(int(round(frame["arc_radius"] * FT_TO_MM))) if frame.get("is_curved") else ""
-        self._display_name = "{}  [Host: {} | {}x{}x{} mm{} | {} comps]".format(
-            self.name, host.Id.IntegerValue, l_mm, h_mm, t_mm, arc_tag, comp_cnt
-        )
+        self.doc = doc
+        self.host_comps_map = host_comps_map
+        self._frame = frame
         self._is_selected = False
         self.on_selection_changed = None
+
+        if isinstance(elem, DB.AssemblyInstance):
+            self.is_assembly = True
+            self.asm = elem
+            self.asm_id = elem.Id.IntegerValue
+            self.host_elem = frame["host"] if frame else None
+            self.name = get_assembly_mark_or_name(doc, elem)
+            l_mm = int(round(frame["span_u"] * FT_TO_MM))
+            h_mm = int(round(frame["span_w"] * FT_TO_MM))
+            t_mm = int(round(frame["span_v"] * FT_TO_MM))
+            comp_cnt = len(frame["components"])
+            arc_tag = " | CONG R={}mm".format(int(round(frame["arc_radius"] * FT_TO_MM))) if frame.get("is_curved") else ""
+            self._display_name = "[Assembly] {}  [Host: {} | {}x{}x{} mm{} | {} comps]".format(
+                self.name, self.host_elem.Id.IntegerValue, l_mm, h_mm, t_mm, arc_tag, comp_cnt
+            )
+        else:
+            # Standalone Wall or Structural Column (No Assembly yet)
+            self.is_assembly = False
+            self.asm = None
+            self.host_elem = elem
+            self.asm_id = elem.Id.IntegerValue  # Unique key in UI state
+            lvl = doc.GetElement(elem.LevelId) if elem.LevelId != DB.ElementId.InvalidElementId else None
+            lvl_name = get_type_name(lvl) if lvl else "NoLevel"
+            wt = doc.GetElement(elem.GetTypeId())
+            wt_name = get_type_name(wt) if wt else ""
+            p_mark = elem.get_Parameter(DB.BuiltInParameter.ALL_MODEL_MARK)
+            mark_s = p_mark.AsString() if (p_mark and p_mark.HasValue) else ""
+            mark_tag = " ({})".format(mark_s) if mark_s else ""
+            self.name = "Wall_{}{}".format(elem.Id.IntegerValue, mark_tag)
+
+            # Fast metadata extraction without expensive solid tessellation until needed
+            loc = getattr(elem, "Location", None)
+            crv = loc.Curve if isinstance(loc, DB.LocationCurve) else None
+            l_mm = int(round(crv.Length * FT_TO_MM)) if crv else 0
+            bb = elem.get_BoundingBox(None)
+            h_mm = int(round((bb.Max.Z - bb.Min.Z) * FT_TO_MM)) if bb else 0
+            t_mm = int(round(elem.Width * FT_TO_MM)) if hasattr(elem, "Width") else 0
+            arc_tag = " | CONG R={}mm".format(int(round(crv.Radius * FT_TO_MM))) if isinstance(crv, DB.Arc) else ""
+            comps = host_comps_map.get(elem.Id.IntegerValue, []) if host_comps_map is not None else []
+            comp_cnt = len(comps)
+            self._display_name = "[Tường lẻ] Wall {}{}  [{} | {} | {}x{}x{} mm{} | {} comps]".format(
+                elem.Id.IntegerValue, mark_tag, lvl_name, wt_name, l_mm, h_mm, t_mm, arc_tag, comp_cnt
+            )
+
+    @property
+    def frame(self):
+        if self._frame is None:
+            self._frame = get_host_and_frame(self.doc, self.asm or self.host_elem, host_comps_map=self.host_comps_map)
+        return self._frame
+
+    @frame.setter
+    def frame(self, val):
+        self._frame = val
+
+    @property
+    def has_components(self):
+        if self._frame is not None:
+            return len(self._frame.get("components", [])) > 0
+        if self.host_comps_map is not None and self.host_elem is not None:
+            return len(self.host_comps_map.get(self.host_elem.Id.IntegerValue, [])) > 0
+        return False
 
     @property
     def DisplayName(self):
@@ -916,6 +996,8 @@ class AssemblyOrHostFilter(UI.Selection.ISelectionFilter):
         if isinstance(elem, DB.FamilyInstance):
             if elem.AssemblyInstanceId and elem.AssemblyInstanceId != DB.ElementId.InvalidElementId:
                 return True
+            if elem.Host is not None:
+                return True
             if elem.Category and elem.Category.Id.IntegerValue == int(DB.BuiltInCategory.OST_StructuralColumns):
                 return True
         return False
@@ -924,14 +1006,25 @@ class AssemblyOrHostFilter(UI.Selection.ISelectionFilter):
         return False
 
 
-def resolve_picked_to_assembly_id(doc, elem):
-    """Resolve a picked Wall, FamilyInstance, or AssemblyInstance to its AssemblyInstance ID."""
+def resolve_picked_to_item_id(doc, elem):
+    """Resolve a picked AssemblyInstance, Wall, Column, or hosted FamilyInstance
+    to its AssemblyItem ID (either AssemblyInstance.Id or standalone Wall/Column.Id).
+    """
     if not elem:
         return None
     if isinstance(elem, DB.AssemblyInstance):
         return elem.Id.IntegerValue
     if elem.AssemblyInstanceId and elem.AssemblyInstanceId != DB.ElementId.InvalidElementId:
         return elem.AssemblyInstanceId.IntegerValue
+    if isinstance(elem, DB.Wall):
+        return elem.Id.IntegerValue
+    if isinstance(elem, DB.FamilyInstance):
+        if elem.Category and elem.Category.Id.IntegerValue == int(DB.BuiltInCategory.OST_StructuralColumns):
+            return elem.Id.IntegerValue
+        if elem.Host is not None:
+            if elem.Host.AssemblyInstanceId and elem.Host.AssemblyInstanceId != DB.ElementId.InvalidElementId:
+                return elem.Host.AssemblyInstanceId.IntegerValue
+            return elem.Host.Id.IntegerValue
     return None
 
 
@@ -964,6 +1057,13 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
         self.btn_pick_targets.Click += self.on_pick_targets_click
         self.btn_dst_all.Click += self.on_dst_all_click
         self.btn_dst_none.Click += self.on_dst_none_click
+
+        if hasattr(self, "chk_show_walls"):
+            self.chk_show_walls.Checked += self.on_filter_checkbox_changed
+            self.chk_show_walls.Unchecked += self.on_filter_checkbox_changed
+        if hasattr(self, "chk_only_picked"):
+            self.chk_only_picked.Checked += self.on_filter_checkbox_changed
+            self.chk_only_picked.Unchecked += self.on_filter_checkbox_changed
 
         self.chk_skip_dup.Checked += self.on_skip_dup_checked
         self.chk_overwrite_dup.Checked += self.on_overwrite_dup_checked
@@ -999,6 +1099,11 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
         self.chk_skip_dup.IsChecked = self.state.get("skip_dup", True)
         self.chk_overwrite_dup.IsChecked = self.state.get("overwrite_dup", False)
 
+        if hasattr(self, "chk_show_walls"):
+            self.chk_show_walls.IsChecked = self.state.get("show_walls", True)
+        if hasattr(self, "chk_only_picked"):
+            self.chk_only_picked.IsChecked = self.state.get("only_picked", False)
+
         sel_target_ids = self.state.get("selected_target_ids", set())
         for item in self.all_asm_items:
             item.IsSelected = (item.asm_id in sel_target_ids)
@@ -1021,14 +1126,23 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
         self.state["copy_params"] = bool(self.chk_copy_params.IsChecked)
         self.state["skip_dup"] = bool(self.chk_skip_dup.IsChecked)
         self.state["overwrite_dup"] = bool(self.chk_overwrite_dup.IsChecked)
+        if hasattr(self, "chk_show_walls"):
+            self.state["show_walls"] = bool(self.chk_show_walls.IsChecked)
+        if hasattr(self, "chk_only_picked"):
+            self.state["only_picked"] = bool(self.chk_only_picked.IsChecked)
         self.state["selected_target_ids"] = set(it.asm_id for it in self.all_asm_items if it.IsSelected)
         self.state["unselected_comp_keys"] = set(cg.key for cg in self.comp_group_items if not cg.IsSelected)
 
     def _refresh_source_combo(self):
         q = (self.txt_search_src.Text or "").strip().lower()
-        filtered = [it for it in self.all_asm_items if not q or q in it.DisplayName.lower()]
-        self.cmb_source.ItemsSource = filtered
         target_src_id = self.state.get("source_asm_id")
+        # Show all Assemblies + any standalone Wall that has components (or is currently picked as source)
+        filtered = [
+            it for it in self.all_asm_items
+            if (it.is_assembly or it.has_components or it.asm_id == target_src_id)
+            and (not q or q in it.DisplayName.lower())
+        ]
+        self.cmb_source.ItemsSource = filtered
         chosen = None
         if target_src_id:
             for it in filtered:
@@ -1043,17 +1157,30 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
     def _refresh_target_list(self):
         q = (self.txt_search_dst.Text or "").strip().lower()
         src_id = self.cmb_source.SelectedItem.asm_id if self.cmb_source.SelectedItem else -1
+        show_walls = bool(self.chk_show_walls.IsChecked) if hasattr(self, "chk_show_walls") else True
+        only_picked = bool(self.chk_only_picked.IsChecked) if hasattr(self, "chk_only_picked") else False
+
         self.visible_targets = [
             it for it in self.all_asm_items
-            if it.asm_id != src_id and (not q or q in it.DisplayName.lower())
+            if it.asm_id != src_id
+            and (show_walls or it.is_assembly or it.IsSelected)
+            and (not only_picked or it.IsSelected)
+            and (not q or q in it.DisplayName.lower())
         ]
         self.lst_targets.ItemsSource = self.visible_targets
         self._update_dst_count_label()
 
     def _update_dst_count_label(self):
         src_id = self.cmb_source.SelectedItem.asm_id if self.cmb_source.SelectedItem else -1
-        cnt = sum(1 for it in self.all_asm_items if it.IsSelected and it.asm_id != src_id)
-        self.txt_dst_count.Text = "Đã chọn: {} Assembly đích".format(cnt)
+        sel_items = [it for it in self.all_asm_items if it.IsSelected and it.asm_id != src_id]
+        asm_cnt = sum(1 for it in sel_items if it.is_assembly)
+        wall_cnt = sum(1 for it in sel_items if not it.is_assembly)
+        self.txt_dst_count.Text = "Đã chọn: {} Đích ({} Assembly, {} Tường lẻ)".format(
+            len(sel_items), asm_cnt, wall_cnt
+        )
+
+    def on_filter_checkbox_changed(self, sender, args):
+        self._refresh_target_list()
 
     def on_search_src_changed(self, sender, args):
         self._refresh_source_combo()
@@ -1061,12 +1188,17 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
     def on_source_changed(self, sender, args):
         src_item = self.cmb_source.SelectedItem
         if not src_item:
-            self.txt_source_info.Text = "Chưa chọn Assembly nguồn."
+            self.txt_source_info.Text = "Chưa chọn Assembly/Tường nguồn."
             self.lst_components.ItemsSource = []
             return
 
         self.state["source_asm_id"] = src_item.asm_id
         fr = src_item.frame
+        if not fr:
+            self.txt_source_info.Text = "Không đọc được hình học của nguồn."
+            self.lst_components.ItemsSource = []
+            return
+
         l_mm = int(round(fr["span_u"] * FT_TO_MM))
         h_mm = int(round(fr["span_w"] * FT_TO_MM))
         t_mm = int(round(fr["span_v"] * FT_TO_MM))
@@ -1146,8 +1278,8 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
     def on_run_click(self, sender, args):
         self._save_state()
         src_item = self.cmb_source.SelectedItem
-        if not src_item:
-            UI.TaskDialog.Show("Cảnh báo", "Vui lòng chọn một Assembly nguồn (Source Assembly).")
+        if not src_item or not src_item.frame:
+            UI.TaskDialog.Show("Cảnh báo", "Vui lòng chọn một Assembly hoặc Tường nguồn hợp lệ.")
             return
 
         selected_comps = []
@@ -1164,7 +1296,7 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
             if it.IsSelected and it.asm_id != src_item.asm_id
         ]
         if not target_items:
-            UI.TaskDialog.Show("Cảnh báo", "Vui lòng tích chọn ít nhất 1 Assembly đích (Target Assembly).")
+            UI.TaskDialog.Show("Cảnh báo", "Vui lòng tích chọn ít nhất 1 Assembly hoặc Tường lẻ đích.")
             return
 
         mode = self.state.get("mode", "9zone")
@@ -1174,13 +1306,17 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
         overwrite_dup = self.state.get("overwrite_dup", False)
 
         self.append_log("==========================================================")
-        self.append_log("BẮT ĐẦU COPY {} COMPONENTS TỪ '{}' SANG {} ASSEMBLY ĐÍCH (Mode={})".format(
+        self.append_log("BẮT ĐẦU COPY {} COMPONENTS TỪ '{}' SANG {} ĐÍCH (Mode={})".format(
             len(selected_comps), src_item.name, len(target_items), mode
         ))
 
-        target_frames = [it.frame for it in target_items]
+        target_frames = []
+        for it in target_items:
+            fr = it.frame
+            if fr:
+                target_frames.append(fr)
 
-        t1 = DB.Transaction(self.doc, "HPCE - Copy Assembly Components")
+        t1 = DB.Transaction(self.doc, "HPCE - Copy Assembly & Wall Components")
         t1.Start()
         try:
             summary, existing_asm_types, target_orig_names = copy_components_to_targets(
@@ -1223,14 +1359,14 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
             pass
 
         for it in target_items:
-            updated_frame = get_host_and_frame(self.doc, it.asm)
+            updated_frame = get_host_and_frame(self.doc, it.asm or it.host_elem)
             if updated_frame:
                 it.frame = updated_frame
 
         msg_done = (
             "HOÀN TẤT SAO CHÉP COMPONENT 3D!\n\n"
-            "- Assembly nguồn: {}\n"
-            "- Số Assembly đích đã xử lý: {}\n"
+            "- Nguồn: {}\n"
+            "- Số Đích (Assembly / Tường lẻ) đã xử lý: {}\n"
             "- Tổng Component tạo mới: {}\n"
             "- Bỏ qua do trùng vị trí (< 25mm): {}\n"
             "- Ghi đè (Xóa cũ): {}".format(
@@ -1244,24 +1380,55 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
         self.append_log("HOÀN TẤT: Tạo mới = {}, Bỏ qua = {}, Ghi đè = {}.".format(
             summary["created_total"], summary["skipped_total"], summary["overwritten_total"]
         ))
-        UI.TaskDialog.Show("HPCE - Copy Assembly Components", msg_done)
+        UI.TaskDialog.Show("HPCE - Copy Assembly & Wall Components", msg_done)
 
 
 # ==============================================================================
-# 5. MAIN ENTRY POINT WITH PICK LOOP (GEMINI.md Lessons 3, 6, 12)
+# 5. MAIN ENTRY POINT WITH PICK LOOP (SUPPORTS ASSEMBLIES + STANDALONE WALLS)
 # ==============================================================================
-def collect_all_assembly_items(doc):
-    items = []
+def collect_all_assembly_items(doc, include_standalone_walls=True):
+    """Collect all Precast Assemblies AND standalone Precast Walls."""
+    host_comps_map = build_host_to_components_map(doc)
+    asm_items = []
+    wall_items = []
+
     asms = DB.FilteredElementCollector(doc).OfClass(DB.AssemblyInstance).WhereElementIsNotElementType().ToElements()
     for asm in asms:
         try:
-            fr = get_host_and_frame(doc, asm)
+            fr = get_host_and_frame(doc, asm, host_comps_map=host_comps_map)
             if fr and fr.get("host") is not None:
-                items.append(AssemblyItem(doc, asm, fr))
+                asm_items.append(AssemblyItem(doc, asm, frame=fr, host_comps_map=host_comps_map))
         except Exception:
             pass
-    items.sort(key=lambda x: x.name)
-    return items
+    asm_items.sort(key=lambda x: x.name)
+
+    if include_standalone_walls:
+        for w in DB.FilteredElementCollector(doc).OfClass(DB.Wall).WhereElementIsNotElementType():
+            try:
+                if w.AssemblyInstanceId != DB.ElementId.InvalidElementId:
+                    continue
+                wt = doc.GetElement(w.GetTypeId())
+                wt_name = get_type_name(wt).lower() if wt else ""
+                if "precast" in wt_name or "hpce" in wt_name or "wall" in wt_name or "panel" in wt_name:
+                    wall_items.append(AssemblyItem(doc, w, frame=None, host_comps_map=host_comps_map))
+            except Exception:
+                pass
+        wall_items.sort(key=lambda x: x.asm_id)
+
+    return asm_items + wall_items
+
+
+def ensure_picked_item_exists(doc, all_asm_items, item_id):
+    """Ensure a picked standalone Wall/Column or Assembly is in all_asm_items."""
+    for it in all_asm_items:
+        if it.asm_id == item_id:
+            return it
+    el = doc.GetElement(DB.ElementId(item_id))
+    if el is not None:
+        new_it = AssemblyItem(doc, el, frame=None, host_comps_map=None)
+        all_asm_items.append(new_it)
+        return new_it
+    return None
 
 
 def main():
@@ -1274,11 +1441,11 @@ def main():
     if xaml_str.startswith(u"\ufeff"):
         xaml_str = xaml_str[1:]
 
-    all_asm_items = collect_all_assembly_items(doc)
+    all_asm_items = collect_all_assembly_items(doc, include_standalone_walls=True)
     if not all_asm_items:
         UI.TaskDialog.Show(
-            "HPCE - Copy Assembly Components",
-            "Không tìm thấy Precast Assembly nào hợp lệ (có chứa Wall hoặc Column) trong mô hình hiện tại.",
+            "HPCE - Copy Assembly & Wall Components",
+            "Không tìm thấy Precast Assembly hoặc Tường nào hợp lệ trong mô hình hiện tại.",
         )
         return
 
@@ -1287,8 +1454,9 @@ def main():
         sel_ids = uidoc.Selection.GetElementIds()
         for sid in sel_ids:
             el = doc.GetElement(sid)
-            aid = resolve_picked_to_assembly_id(doc, el)
+            aid = resolve_picked_to_item_id(doc, el)
             if aid:
+                ensure_picked_item_exists(doc, all_asm_items, aid)
                 initial_src_id = aid
                 break
     except Exception:
@@ -1296,9 +1464,12 @@ def main():
 
     if not initial_src_id:
         for it in all_asm_items:
-            if len(it.frame["components"]) > 0:
+            if it.is_assembly and it.has_components:
                 initial_src_id = it.asm_id
                 break
+
+    asm_cnt = sum(1 for it in all_asm_items if it.is_assembly)
+    wall_cnt = sum(1 for it in all_asm_items if not it.is_assembly)
 
     state = {
         "source_asm_id": initial_src_id,
@@ -1311,7 +1482,9 @@ def main():
         "copy_params": True,
         "skip_dup": True,
         "overwrite_dup": False,
-        "log_text": "Sẵn sàng. Đã tải {} Precast Assemblies từ mô hình.\r\n".format(len(all_asm_items)),
+        "show_walls": True,
+        "only_picked": False,
+        "log_text": "Sẵn sàng. Đã tải {} Assemblies và {} Tường lẻ (Standalone Walls).\r\n".format(asm_cnt, wall_cnt),
     }
 
     while True:
@@ -1323,16 +1496,15 @@ def main():
                 ref = uidoc.Selection.PickObject(
                     UI.Selection.ObjectType.Element,
                     AssemblyOrHostFilter(),
-                    "Click chọn Assembly hoặc Tường/Cột nguồn (Source Assembly)...",
+                    "Click chọn Assembly hoặc Tường nguồn (Source Assembly / Wall)...",
                 )
                 if ref:
                     el = doc.GetElement(ref.ElementId)
-                    aid = resolve_picked_to_assembly_id(doc, el)
+                    aid = resolve_picked_to_item_id(doc, el)
                     if aid:
+                        ensure_picked_item_exists(doc, all_asm_items, aid)
                         state["source_asm_id"] = aid
                         state["unselected_comp_keys"] = set()
-                    else:
-                        UI.TaskDialog.Show("Thông báo", "Đối tượng vừa chọn chưa thuộc về một Assembly nào.")
             except Exception:
                 pass
             continue
@@ -1342,17 +1514,20 @@ def main():
                 refs = uidoc.Selection.PickObjects(
                     UI.Selection.ObjectType.Element,
                     AssemblyOrHostFilter(),
-                    "Quét/Click chọn một hoặc nhiều Assembly/Tường đích rồi nhấn Finish trên thanh Options Bar...",
+                    "Quét/Click chọn các Tường lẻ hoặc Assembly đích rồi nhấn Finish trên thanh Options Bar...",
                 )
                 if refs:
                     picked_ids = set()
                     for r in refs:
                         el = doc.GetElement(r.ElementId)
-                        aid = resolve_picked_to_assembly_id(doc, el)
+                        aid = resolve_picked_to_item_id(doc, el)
                         if aid:
+                            ensure_picked_item_exists(doc, all_asm_items, aid)
                             picked_ids.add(aid)
                     if picked_ids:
                         state["selected_target_ids"].update(picked_ids)
+                        # Auto-enable 'only_picked' if user picked targets on model so they see them immediately
+                        state["only_picked"] = True
             except Exception:
                 pass
             continue
