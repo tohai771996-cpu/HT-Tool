@@ -3,5 +3,6 @@ layout:
   - "TagBracing"
   - "DimBracing"
   - "Copy Parameter"
+  - "Copy Assembly Components"
   - "Clone Shop Drawing 2.0"
   - "Clone Shop Drawing 3.0"
