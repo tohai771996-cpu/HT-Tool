@@ -1327,6 +1327,65 @@ def extract_dimensions_blueprint(doc, view_src, ctx_src):
     return blueprints
 
 
+def _resolve_wall_corner_endpoint_ref(wall, view, u_target, v_target, tol=0.25):
+    """Finds the 3D Wall Solid Edge EndPointReference (:LINEAR/0 or :LINEAR/1) closest to (u_target, v_target)
+    in `view`'s (RightDirection, UpDirection) plane, preferring the front-most vertex along ViewDirection.
+    """
+    if not wall or not view:
+        return None, u_target, v_target
+    vr = view.RightDirection
+    vu = view.UpDirection
+    vd = view.ViewDirection
+    candidates = []
+
+    def _scan_geom(g_elem):
+        if not g_elem:
+            return
+        for g in g_elem:
+            if isinstance(g, DB.Solid) and g.Volume > 1e-6:
+                for edge in g.Edges:
+                    crv = edge.AsCurve()
+                    if not crv:
+                        continue
+                    for idx in (0, 1):
+                        try:
+                            ep_ref = edge.GetEndPointReference(idx)
+                            if ep_ref is not None:
+                                pt = crv.GetEndPoint(idx)
+                                u_pt = pt.DotProduct(vr)
+                                v_pt = pt.DotProduct(vu)
+                                dist_2d = math.hypot(u_pt - u_target, v_pt - v_target)
+                                if dist_2d <= tol:
+                                    d_pt = pt.DotProduct(vd)
+                                    candidates.append((round(dist_2d, 4), -d_pt, ep_ref, u_pt, v_pt))
+                        except Exception:
+                            pass
+            elif isinstance(g, DB.GeometryInstance):
+                try:
+                    _scan_geom(g.GetInstanceGeometry())
+                except Exception:
+                    pass
+
+    for view_arg, inc_non_vis in [(view, False), (view, True), (None, False)]:
+        try:
+            opt = DB.Options()
+            if view_arg is not None:
+                opt.View = view_arg
+            opt.ComputeReferences = True
+            opt.IncludeNonVisibleObjects = inc_non_vis
+            _scan_geom(wall.get_Geometry(opt))
+        except Exception:
+            pass
+        if candidates:
+            break
+
+    if not candidates:
+        return None, u_target, v_target
+    candidates.sort(key=lambda x: (x[0], x[1]))
+    best = candidates[0]
+    return best[2], best[3], best[4]
+
+
 def recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_blueprints):
     vr = view_dst.RightDirection
     vu = view_dst.UpDirection
@@ -1377,7 +1436,9 @@ def recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_blueprints):
         dim_type = bp["dim_type"]
         ref_specs = bp["ref_specs"]
 
-        # Special Case 1: Corner-to-Corner Diagonal Dimension via 2 microscopic DetailCurves (e.g. 5849 panel diagonal)
+        # Special Case 1: Corner-to-Corner Diagonal Dimension
+        # Primary: Snap directly to 3D Wall Corner Edge EndPointReferences (:LINEAR/0 or :LINEAR/1) with view-plane projected line.
+        # Fallback: Use 2 microscopic Invisible DetailCurves only if the wall corner has no 3D vertex (e.g. curved/void cutout).
         if axis_mode == "DIAG" and len(bp.get("diag_corner_pts", [])) >= 2:
             c_pts = bp["diag_corner_pts"]
             u1 = ctx_dst["min_u"] + c_pts[0][0] * ctx_dst["span_u"]
@@ -1387,39 +1448,76 @@ def recreate_dimensions_from_blueprint(doc, view_dst, ctx_dst, dim_blueprints):
             p1 = front_pt + vr * (u1 - base_u0) + vu * (v1 - base_v0)
             p2 = front_pt + vr * (u2 - base_u0) + vu * (v2 - base_v0)
             if p1.DistanceTo(p2) > 0.1:
-                st = DB.SubTransaction(doc)
-                try:
-                    st.Start()
-                    diag_dir = (p2 - p1).Normalize()
-                    perp_dir = vd.CrossProduct(diag_dir).Normalize()
-                    tiny_len = 0.004
-                    dt1 = doc.Create.NewDetailCurve(view_dst, DB.Line.CreateBound(p1 - perp_dir * tiny_len, p1 + perp_dir * tiny_len))
-                    dt2 = doc.Create.NewDetailCurve(view_dst, DB.Line.CreateBound(p2 - perp_dir * tiny_len, p2 + perp_dir * tiny_len))
-                    if inv_style:
+                diag_created = False
+                host_wall_dst = ctx_dst.get("wall")
+                if host_wall_dst:
+                    ep_ref1, u1_w, v1_w = _resolve_wall_corner_endpoint_ref(host_wall_dst, view_dst, u1, v1)
+                    ep_ref2, u2_w, v2_w = _resolve_wall_corner_endpoint_ref(host_wall_dst, view_dst, u2, v2)
+                    if ep_ref1 is not None and ep_ref2 is not None:
+                        st_w = DB.SubTransaction(doc)
                         try:
-                            dt1.LineStyle = inv_style
-                            dt2.LineStyle = inv_style
+                            st_w.Start()
+                            d0_plane = view_dst.Origin.DotProduct(vd)
+                            p1_plane = vr * u1_w + vu * v1_w + vd * d0_plane
+                            p2_plane = vr * u2_w + vu * v2_w + vd * d0_plane
+                            ra_wall_diag = DB.ReferenceArray()
+                            ra_wall_diag.Append(ep_ref1)
+                            ra_wall_diag.Append(ep_ref2)
+                            d_line_wall = DB.Line.CreateBound(p1_plane, p2_plane)
+                            new_dim_w = (
+                                doc.Create.NewDimension(view_dst, d_line_wall, ra_wall_diag, dim_type)
+                                if dim_type
+                                else doc.Create.NewDimension(view_dst, d_line_wall, ra_wall_diag)
+                            )
+                            if new_dim_w:
+                                doc.Regenerate()
+                                if new_dim_w.IsValidObject and doc.GetElement(new_dim_w.Id) is not None:
+                                    _apply_dim_texts_and_offsets(new_dim_w, bp["seg_infos"], vr, vu, d_line_wall.Direction)
+                                    st_w.Commit()
+                                    created_count += 1
+                                    diag_created = True
+                                else:
+                                    st_w.RollBack()
+                            else:
+                                st_w.RollBack()
                         except Exception:
-                            pass
-                    doc.Regenerate()
-                    ra_diag = DB.ReferenceArray()
-                    ra_diag.Append(dt1.GeometryCurve.GetEndPointReference(0))
-                    ra_diag.Append(dt2.GeometryCurve.GetEndPointReference(0))
-                    d_line = DB.Line.CreateBound(p1, p2)
-                    new_dim = (
-                        doc.Create.NewDimension(view_dst, d_line, ra_diag, dim_type)
-                        if dim_type
-                        else doc.Create.NewDimension(view_dst, d_line, ra_diag)
-                    )
-                    if new_dim:
-                        _apply_dim_texts_and_offsets(new_dim, bp["seg_infos"], vr, vu, d_line.Direction)
-                        st.Commit()
-                        created_count += 1
-                    else:
-                        st.RollBack()
-                except Exception:
-                    if st.HasStarted():
-                        st.RollBack()
+                            if st_w.HasStarted():
+                                st_w.RollBack()
+
+                if not diag_created:
+                    st = DB.SubTransaction(doc)
+                    try:
+                        st.Start()
+                        diag_dir = (p2 - p1).Normalize()
+                        perp_dir = vd.CrossProduct(diag_dir).Normalize()
+                        tiny_len = 0.004
+                        dt1 = doc.Create.NewDetailCurve(view_dst, DB.Line.CreateBound(p1 - perp_dir * tiny_len, p1 + perp_dir * tiny_len))
+                        dt2 = doc.Create.NewDetailCurve(view_dst, DB.Line.CreateBound(p2 - perp_dir * tiny_len, p2 + perp_dir * tiny_len))
+                        if inv_style:
+                            try:
+                                dt1.LineStyle = inv_style
+                                dt2.LineStyle = inv_style
+                            except Exception:
+                                pass
+                        doc.Regenerate()
+                        ra_diag = DB.ReferenceArray()
+                        ra_diag.Append(dt1.GeometryCurve.GetEndPointReference(0))
+                        ra_diag.Append(dt2.GeometryCurve.GetEndPointReference(0))
+                        d_line = DB.Line.CreateBound(p1, p2)
+                        new_dim = (
+                            doc.Create.NewDimension(view_dst, d_line, ra_diag, dim_type)
+                            if dim_type
+                            else doc.Create.NewDimension(view_dst, d_line, ra_diag)
+                        )
+                        if new_dim:
+                            _apply_dim_texts_and_offsets(new_dim, bp["seg_infos"], vr, vu, d_line.Direction)
+                            st.Commit()
+                            created_count += 1
+                        else:
+                            st.RollBack()
+                    except Exception:
+                        if st.HasStarted():
+                            st.RollBack()
             continue
 
         ref_array = DB.ReferenceArray()
@@ -2306,6 +2404,29 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
         return 0
 
     src_vid_val = get_id_val(view_src.Id)
+    # Identify any 2D helper DetailCurves referenced by a Diagonal Dimension in view_src so they are not copied as 2D clutter
+    diag_helper_dc_ids = set()
+    try:
+        vr_s, vu_s = view_src.RightDirection, view_src.UpDirection
+        for d_el in DB.FilteredElementCollector(doc, view_src.Id).OfCategory(DB.BuiltInCategory.OST_Dimensions).WhereElementIsNotElementType():
+            if isinstance(d_el, (DB.SpotDimension, DB.AngularDimension)):
+                continue
+            crv_d = safe_getattr(d_el, "Curve", None)
+            d_vec = safe_getattr(crv_d, "Direction", None) if crv_d else None
+            if d_vec:
+                du_d = abs(d_vec.DotProduct(vr_s))
+                dv_d = abs(d_vec.DotProduct(vu_s))
+                if du_d < 0.998 and dv_d < 0.998:
+                    r_arr = safe_getattr(d_el, "References", None)
+                    if r_arr:
+                        for r_i in range(r_arr.Size):
+                            ref_item = r_arr.get_Item(r_i)
+                            ref_el = doc.GetElement(ref_item.ElementId)
+                            if isinstance(ref_el, DB.DetailCurve):
+                                diag_helper_dc_ids.add(get_id_val(ref_el.Id))
+    except Exception:
+        pass
+
     collector = DB.FilteredElementCollector(doc, view_src.Id).WhereElementIsNotElementType()
     ids_to_copy = []
 
@@ -2326,10 +2447,12 @@ def clone_2d_elements_with_9zone_anchor(doc, view_src, ctx_src, view_dst, ctx_ds
             pass
 
         if isinstance(el, DB.DetailCurve):
-            # Skip microscopic helper lines (< 3mm) created for diagonal dimensions
+            # Skip microscopic helper lines (< 15mm) or corner helper lines referenced by diagonal dimensions
+            if get_id_val(el.Id) in diag_helper_dc_ids:
+                continue
             try:
                 c = el.GeometryCurve
-                if c and c.Length < 0.01:
+                if c and c.Length < 0.05:
                     continue
             except Exception:
                 pass
