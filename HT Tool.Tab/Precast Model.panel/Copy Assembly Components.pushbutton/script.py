@@ -2,7 +2,8 @@
 """HPCE - Copy Assembly Components (3D Precast Cloner)
 Sao chep thong minh cac cau kien phu kien 3D (Cast-in Plate, Lifter, Ferrule,
 Void Tube, Grout Tube, Bracing Prop...) tu mot Precast Assembly sang mot hoac
-nhieu Assembly / Tuong dich theo he truc dia phuong 3D tu dong.
+nhieu Assembly / Tuong dich theo he truc dia phuong 3D & Curvilinear (Tuong Thang
+& Tuong Cong Arc) tu dong.
 """
 
 import os
@@ -115,15 +116,19 @@ def get_family_and_type_names(fi):
 
 def is_void_or_ignored_component(el):
     """Filter out VOID cutting families while keeping 'tube' accessories (Lesson 11),
-    and exclude main structural hosts (Walls, Structural Columns, Rebar).
+    exclude In-Place families, and exclude main structural hosts (Walls, Columns, Rebar).
     """
     if not el or not isinstance(el, DB.FamilyInstance):
         return True
+    try:
+        if el.Symbol and el.Symbol.Family and el.Symbol.Family.IsInPlace:
+            return True
+    except Exception:
+        pass
     cat = el.Category
     if not cat:
         return True
     cat_id = cat.Id.IntegerValue
-    # Exclude primary structural concrete hosts & rebar
     if cat_id in (
         int(DB.BuiltInCategory.OST_Walls),
         int(DB.BuiltInCategory.OST_StructuralColumns),
@@ -161,20 +166,35 @@ def get_assembly_mark_or_name(doc, asm):
     return t_name or ("Assembly_" + str(asm.Id.IntegerValue))
 
 
+def get_safe_view_for_refplane(doc):
+    """Return a valid model view (ViewPlan, View3D, or ViewSection) for NewReferencePlane."""
+    av = doc.ActiveView
+    if av and not av.IsTemplate and isinstance(av, (DB.ViewPlan, DB.View3D, DB.ViewSection)):
+        return av
+    for v in DB.FilteredElementCollector(doc).OfClass(DB.ViewPlan):
+        if not v.IsTemplate:
+            return v
+    for v in DB.FilteredElementCollector(doc).OfClass(DB.View3D):
+        if not v.IsTemplate:
+            return v
+    return av
+
+
 # ==============================================================================
-# 2. 3D WALL / COLUMN COORDINATE FRAME & HYBRID CLONING ENGINE
+# 2. UNIVERSAL 3D & CURVILINEAR (STRAIGHT + ARC WALL) COORDINATE ENGINE
 # ==============================================================================
 def extract_solid_points_and_faces(host_elem):
-    """Extract 3D solid boundary points and PlanarFaces with valid Reference."""
+    """Extract 3D solid boundary points, PlanarFaces, and CylindricalFaces with valid Reference."""
     pts = []
     planar_faces = []
+    cyl_faces = []
     if not host_elem:
-        return pts, planar_faces
+        return pts, planar_faces, cyl_faces
     opt = DB.Options()
     opt.ComputeReferences = True
     geom = host_elem.get_Geometry(opt)
     if not geom:
-        return pts, planar_faces
+        return pts, planar_faces, cyl_faces
 
     for obj in geom:
         if isinstance(obj, DB.Solid) and obj.Edges.Size > 0:
@@ -182,8 +202,11 @@ def extract_solid_points_and_faces(host_elem):
                 for p in edge.Tessellate():
                     pts.append(p)
             for f in obj.Faces:
-                if isinstance(f, DB.PlanarFace) and f.Reference is not None:
-                    planar_faces.append(f)
+                if f.Reference is not None:
+                    if isinstance(f, DB.PlanarFace):
+                        planar_faces.append(f)
+                    elif isinstance(f, DB.CylindricalFace):
+                        cyl_faces.append(f)
         elif isinstance(obj, DB.GeometryInstance):
             inst_geom = obj.GetInstanceGeometry()
             if inst_geom:
@@ -197,14 +220,17 @@ def extract_solid_points_and_faces(host_elem):
                 for sobj in sym_geom:
                     if isinstance(sobj, DB.Solid) and sobj.Edges.Size > 0:
                         for f in sobj.Faces:
-                            if isinstance(f, DB.PlanarFace) and f.Reference is not None:
-                                planar_faces.append(f)
-    return pts, planar_faces
+                            if f.Reference is not None:
+                                if isinstance(f, DB.PlanarFace):
+                                    planar_faces.append(f)
+                                elif isinstance(f, DB.CylindricalFace):
+                                    cyl_faces.append(f)
+    return pts, planar_faces, cyl_faces
 
 
-def get_host_and_frame(doc, asm_or_host, ref_wy=None):
-    """Compute 3D local coordinate frame (wx, wy, wz) and bounding spans for an
-    AssemblyInstance or standalone Wall / Structural Column.
+def get_host_and_frame(doc, asm_or_host):
+    """Compute Universal 3D / Curvilinear coordinate frame (u, v, w) for an
+    AssemblyInstance or standalone Wall (Straight Line OR Curved Arc) / Column.
     """
     host = None
     components = []
@@ -225,7 +251,6 @@ def get_host_and_frame(doc, asm_or_host, ref_wy=None):
             elif isinstance(el, DB.FamilyInstance) and not is_void_or_ignored_component(el):
                 components.append(el)
         if walls:
-            # Choose largest wall by volume/bounding box
             host = walls[0]
         elif cols:
             host = cols[0]
@@ -242,7 +267,89 @@ def get_host_and_frame(doc, asm_or_host, ref_wy=None):
     if not host:
         return None
 
+    pts, planar_faces, cyl_faces = extract_solid_points_and_faces(host)
+    if not pts:
+        bb = host.get_BoundingBox(None)
+        if bb:
+            pts = [bb.Min, bb.Max]
+
     wz = DB.XYZ.BasisZ
+    loc = getattr(host, "Location", None)
+
+    # CASE A: CURVED WALL (DB.Arc)
+    if isinstance(loc, DB.LocationCurve) and isinstance(loc.Curve, DB.Arc):
+        arc = loc.Curve
+        c = DB.XYZ(arc.Center.X, arc.Center.Y, 0.0)
+        r0 = arc.Radius
+        p0 = arc.GetEndPoint(0)
+        v0 = DB.XYZ(p0.X - c.X, p0.Y - c.Y, 0.0).Normalize()
+        nz = 1.0 if arc.Normal.Z >= 0 else -1.0
+        t0 = DB.XYZ(0.0, 0.0, nz).CrossProduct(v0).Normalize()
+
+        # Determine radial_sign (+1 outward or -1 inward) for AS-CAST normal ev
+        radial_sign = -1.0 if nz > 0 else 1.0
+        if components:
+            vote = 0.0
+            for m in components:
+                mloc = m.Location
+                mp = mloc.Point if isinstance(mloc, DB.LocationPoint) else None
+                if mp:
+                    er = DB.XYZ(mp.X - c.X, mp.Y - c.Y, 0.0).Normalize()
+                    trz = m.GetTransform().BasisZ
+                    d_rad = trz.DotProduct(er)
+                    if abs(d_rad) > 0.5:
+                        vote += (1.0 if d_rad > 0 else -1.0)
+            if abs(vote) > 0.5:
+                radial_sign = 1.0 if vote > 0 else -1.0
+
+        us, vs, ws = [], [], []
+        for p in pts:
+            vec = DB.XYZ(p.X - c.X, p.Y - c.Y, 0.0)
+            r = vec.GetLength()
+            er = vec.Normalize() if r > 1e-6 else v0
+            ang = math.atan2(er.DotProduct(t0), er.DotProduct(v0))
+            if ang < -0.5:
+                ang += 2.0 * math.pi
+            u_val = (r0 * ang) if (radial_sign * nz < 0) else (-r0 * ang)
+            v_val = radial_sign * (r - r0)
+            us.append(u_val)
+            vs.append(v_val)
+            ws.append(p.Z)
+
+        # Representative mid-arc tangent wx and normal wy for UI display
+        mid_ang = 0.5 * (arc.Length / r0)
+        er_mid = (v0 * math.cos(mid_ang) + t0 * math.sin(mid_ang)).Normalize()
+        wy_mid = er_mid * radial_sign
+        wx_mid = wy_mid.CrossProduct(wz).Normalize()
+
+        return {
+            "is_curved": True,
+            "arc_radius": r0,
+            "arc_center": c,
+            "arc_v0": v0,
+            "arc_t0": t0,
+            "arc_nz": nz,
+            "radial_sign": radial_sign,
+            "asm": asm,
+            "host": host,
+            "components": components,
+            "wx": wx_mid,
+            "wy": wy_mid,
+            "wz": wz,
+            "min_u": min(us),
+            "max_u": max(us),
+            "span_u": max(us) - min(us),
+            "min_v": min(vs),
+            "max_v": max(vs),
+            "span_v": max(vs) - min(vs),
+            "min_w": min(ws),
+            "max_w": max(ws),
+            "span_w": max(ws) - min(ws),
+            "faces": planar_faces,
+            "cyl_faces": cyl_faces,
+        }
+
+    # CASE B: STRAIGHT WALL / COLUMN
     if isinstance(host, DB.Wall):
         n0 = host.Orientation.Normalize()
     elif hasattr(host, "FacingOrientation") and host.FacingOrientation:
@@ -250,28 +357,20 @@ def get_host_and_frame(doc, asm_or_host, ref_wy=None):
     else:
         n0 = DB.XYZ.BasisY
 
-    # Ensure n0 is horizontal in XY plane
     n0_xy = DB.XYZ(n0.X, n0.Y, 0.0)
     if n0_xy.GetLength() > 1e-6:
         n0 = n0_xy.Normalize()
     else:
         n0 = DB.XYZ.BasisY
 
-    pts, planar_faces = extract_solid_points_and_faces(host)
-    if not pts:
-        bb = host.get_BoundingBox(None)
-        if bb:
-            pts = [bb.Min, bb.Max]
-
-    # Smart AS-CAST face orientation detection
     wy = n0
     if pts and components:
         y_projs = [p.DotProduct(n0) for p in pts]
         mid_y = 0.5 * (min(y_projs) + max(y_projs))
         vote = 0.0
         for m in components:
-            loc = m.Location
-            mp = loc.Point if isinstance(loc, DB.LocationPoint) else None
+            mloc = m.Location
+            mp = mloc.Point if isinstance(mloc, DB.LocationPoint) else None
             if mp:
                 dy = mp.DotProduct(n0) - mid_y
                 fn, tn = get_family_and_type_names(m)
@@ -288,6 +387,8 @@ def get_host_and_frame(doc, asm_or_host, ref_wy=None):
     ws = [p.DotProduct(wz) for p in pts]
 
     return {
+        "is_curved": False,
+        "arc_radius": 0.0,
         "asm": asm,
         "host": host,
         "components": components,
@@ -304,7 +405,59 @@ def get_host_and_frame(doc, asm_or_host, ref_wy=None):
         "max_w": max(ws),
         "span_w": max(ws) - min(ws),
         "faces": planar_faces,
+        "cyl_faces": cyl_faces,
     }
+
+
+def project_to_frame(fr, pt):
+    """Project 3D point pt into frame's (u, v, w) and return local triad (eu, ev, ew)."""
+    if not fr.get("is_curved"):
+        u = pt.DotProduct(fr["wx"])
+        v = pt.DotProduct(fr["wy"])
+        w = pt.DotProduct(fr["wz"])
+        return u, v, w, fr["wx"], fr["wy"], fr["wz"]
+    else:
+        c = fr["arc_center"]
+        r0 = fr["arc_radius"]
+        v0 = fr["arc_v0"]
+        t0 = fr["arc_t0"]
+        nz = fr["arc_nz"]
+        rs = fr["radial_sign"]
+        vec = DB.XYZ(pt.X - c.X, pt.Y - c.Y, 0.0)
+        r = vec.GetLength()
+        er = vec.Normalize() if r > 1e-6 else v0
+        ang = math.atan2(er.DotProduct(t0), er.DotProduct(v0))
+        if ang < -0.5:
+            ang += 2.0 * math.pi
+        u = (r0 * ang) if (rs * nz < 0) else (-r0 * ang)
+        v = rs * (r - r0)
+        w = pt.Z
+        ev = er * rs
+        ew = fr["wz"]
+        eu = ev.CrossProduct(ew).Normalize()
+        return u, v, w, eu, ev, ew
+
+
+def evaluate_at_uvw(fr, u, v, w):
+    """Evaluate 3D point pt and local triad (eu, ev, ew) at curvilinear coordinates (u, v, w)."""
+    if not fr.get("is_curved"):
+        pt = fr["wx"] * u + fr["wy"] * v + fr["wz"] * w
+        return pt, fr["wx"], fr["wy"], fr["wz"]
+    else:
+        c = fr["arc_center"]
+        r0 = fr["arc_radius"]
+        v0 = fr["arc_v0"]
+        t0 = fr["arc_t0"]
+        nz = fr["arc_nz"]
+        rs = fr["radial_sign"]
+        ang = (u / r0) if (rs * nz < 0) else (-u / r0)
+        er = (v0 * math.cos(ang) + t0 * math.sin(ang)).Normalize()
+        r = r0 + rs * v
+        pt = DB.XYZ(c.X + r * er.X, c.Y + r * er.Y, w)
+        ev = er * rs
+        ew = fr["wz"]
+        eu = ev.CrossProduct(ew).Normalize()
+        return pt, eu, ev, ew
 
 
 def map_coordinate_1d(val_s, min_s, max_s, min_d, max_d, mode="9zone", clamp=True):
@@ -315,7 +468,6 @@ def map_coordinate_1d(val_s, min_s, max_s, min_d, max_d, mode="9zone", clamp=Tru
     mid_d = 0.5 * (min_d + max_d)
 
     if abs(span_s - span_d) < (2.0 / FT_TO_MM):
-        # Identical panel dimension: direct exact 1:1 offset
         return min_d + (val_s - min_s)
 
     if mode == "origin":
@@ -323,7 +475,6 @@ def map_coordinate_1d(val_s, min_s, max_s, min_d, max_d, mode="9zone", clamp=Tru
     elif mode == "center":
         val_d = mid_d + (val_s - mid_s)
     else:
-        # Smart 9-Zone (25% Left/Bottom edge, 25% Right/Top edge, 50% Center)
         rel = (val_s - min_s) / span_s if span_s > 1e-6 else 0.5
         if rel <= 0.25:
             val_d = min_d + (val_s - min_s)
@@ -333,7 +484,6 @@ def map_coordinate_1d(val_s, min_s, max_s, min_d, max_d, mode="9zone", clamp=Tru
             val_d = mid_d + (val_s - mid_s)
 
     if clamp and span_d > 0.02:
-        # Keep components inside panel bounds if source was inside bounds
         if min_s - 0.01 <= val_s <= max_s + 0.01:
             margin = min(max(val_s - min_s, 0.0), max(max_s - val_s, 0.0), span_d * 0.45)
             val_d = max(min_d + margin, min(max_d - margin, val_d))
@@ -381,37 +531,38 @@ def copy_instance_parameters(src_el, dst_el):
     return copied_count
 
 
-def place_single_component_3d(doc, el_src, f_src, f_dst, mode="9zone", copy_params=True):
-    """Compute target 3D point & orientation and place a single component on f_dst."""
-    loc = el_src.Location
-    if not isinstance(loc, DB.LocationPoint):
-        return None, None, "No LocationPoint"
+def compute_target_point_and_vectors(el_src, f_src, f_dst, mode="9zone"):
+    """Compute target 3D point pt_d, hand_d, and workplane normal n_d_target."""
+    pt_s = el_src.Location.Point
+    u_s, v_s, w_s, eu_s, ev_s, ew_s = project_to_frame(f_src, pt_s)
 
-    pt_s = loc.Point
-    u_s = pt_s.DotProduct(f_src["wx"])
-    v_s = pt_s.DotProduct(f_src["wy"])
-    w_s = pt_s.DotProduct(f_src["wz"])
+    h_s = el_src.HandOrientation
+    hu, hv, hw = h_s.DotProduct(eu_s), h_s.DotProduct(ev_s), h_s.DotProduct(ew_s)
+
+    n_s = el_src.GetTransform().BasisZ.Normalize()
+    nu, nv, nw = n_s.DotProduct(eu_s), n_s.DotProduct(ev_s), n_s.DotProduct(ew_s)
 
     u_d = map_coordinate_1d(u_s, f_src["min_u"], f_src["max_u"], f_dst["min_u"], f_dst["max_u"], mode=mode, clamp=True)
     v_d = map_coordinate_1d(v_s, f_src["min_v"], f_src["max_v"], f_dst["min_v"], f_dst["max_v"], mode="9zone", clamp=False)
     w_d = map_coordinate_1d(w_s, f_src["min_w"], f_src["max_w"], f_dst["min_w"], f_dst["max_w"], mode=mode, clamp=True)
 
-    pt_d = f_dst["wx"] * u_d + f_dst["wy"] * v_d + f_dst["wz"] * w_d
+    pt_d, eu_d, ev_d, ew_d = evaluate_at_uvw(f_dst, u_d, v_d, w_d)
+    hand_d = (eu_d * hu + ev_d * hv + ew_d * hw).Normalize()
+    n_d_target = (eu_d * nu + ev_d * nv + ew_d * nw).Normalize()
+    return pt_d, hand_d, n_d_target
 
-    # Transform HandOrientation and WorkPlane Normal (BasisZ of GetTransform)
-    h_s = el_src.HandOrientation
-    hand_d = (
-        f_dst["wx"] * h_s.DotProduct(f_src["wx"]) +
-        f_dst["wy"] * h_s.DotProduct(f_src["wy"]) +
-        f_dst["wz"] * h_s.DotProduct(f_src["wz"])
-    ).Normalize()
 
-    n_s = el_src.GetTransform().BasisZ.Normalize()
-    n_d_target = (
-        f_dst["wx"] * n_s.DotProduct(f_src["wx"]) +
-        f_dst["wy"] * n_s.DotProduct(f_src["wy"]) +
-        f_dst["wz"] * n_s.DotProduct(f_src["wz"])
-    ).Normalize()
+def place_single_component_3d(doc, el_src, f_src, f_dst, mode="9zone", copy_params=True, ref_view=None):
+    """Place a single component on f_dst using 3-Tier Hybrid Engine:
+    1. CylindricalFace (for curved walls when component is on surface <= 5mm)
+    2. PlanarFace (for straight walls/edges when component is on surface <= 5mm)
+    3. Ephemeral ReferencePlane at exact (pt_d, n_d_target, hand_d) for recessed/offset/chamfered components
+    """
+    loc = el_src.Location
+    if not isinstance(loc, DB.LocationPoint):
+        return None, None, "No LocationPoint"
+
+    pt_d, hand_d, n_d_target = compute_target_point_and_vectors(el_src, f_src, f_dst, mode=mode)
 
     sym = el_src.Symbol
     if not sym.IsActive:
@@ -421,41 +572,77 @@ def place_single_component_3d(doc, el_src, f_src, f_dst, mode="9zone", copy_para
     face_dist = 0.0
     method_used = ""
 
-    # 1. Primary Method: Match PlanarFace on target host and project perpendicularly (Lesson 1)
-    cands = [f for f in f_dst["faces"] if f.FaceNormal.DotProduct(n_d_target) > 0.95]
-    if cands:
-        best_face = min(cands, key=lambda f: abs((pt_d - f.Origin).DotProduct(f.FaceNormal)))
-        n_f = best_face.FaceNormal
-        face_dist = (pt_d - best_face.Origin).DotProduct(n_f)
-        pt_proj = pt_d - n_f * face_dist
-        try:
-            new_el = doc.Create.NewFamilyInstance(best_face.Reference, pt_proj, hand_d, sym)
-            method_used = "FaceHosted"
-        except Exception:
-            new_el = None
+    # 1. Tier 1: Match CylindricalFace on curved target host (<= 5mm from surface)
+    if f_dst.get("cyl_faces"):
+        best_cf = None
+        best_dist = 999.0
+        best_proj = None
+        best_norm = None
+        for cf in f_dst["cyl_faces"]:
+            ir = cf.Project(pt_d)
+            if ir is not None:
+                n_cf = cf.ComputeNormal(ir.UVPoint).Normalize()
+                if n_cf.DotProduct(n_d_target) > 0.985 and ir.Distance < best_dist:
+                    best_dist = ir.Distance
+                    best_cf = cf
+                    best_proj = ir.XYZPoint
+                    best_norm = n_cf
+        if best_cf is not None and best_dist <= 0.016:
+            try:
+                new_el = doc.Create.NewFamilyInstance(best_cf.Reference, best_proj, hand_d, sym)
+                doc.Regenerate()
+                cur_hand = new_el.HandOrientation
+                dot_h = max(-1.0, min(1.0, cur_hand.DotProduct(hand_d)))
+                if dot_h < 0.9999:
+                    cross_h = cur_hand.CrossProduct(hand_d)
+                    ang = math.acos(dot_h)
+                    if cross_h.DotProduct(best_norm) < 0:
+                        ang = -ang
+                    axis = DB.Line.CreateUnbound(best_proj, best_norm)
+                    DB.ElementTransformUtils.RotateElement(doc, new_el.Id, axis, ang)
+                    doc.Regenerate()
+                face_dist = (pt_d - best_proj).DotProduct(best_norm)
+                method_used = "CylFaceHosted"
+            except Exception:
+                new_el = None
 
-    # 2. Secondary Method: Create 3D SketchPlane with exact normal n_d_target at pt_d
+    # 2. Tier 2: Match PlanarFace on target host (Lesson 1)
+    if new_el is None and f_dst.get("faces"):
+        cands = [f for f in f_dst["faces"] if f.FaceNormal.DotProduct(n_d_target) > 0.98]
+        if cands:
+            best_face = min(cands, key=lambda f: abs((pt_d - f.Origin).DotProduct(f.FaceNormal)))
+            n_f = best_face.FaceNormal
+            fd = (pt_d - best_face.Origin).DotProduct(n_f)
+            # If target is curved and component is far from planar end faces, use Tier 3 instead
+            if not f_dst.get("is_curved") or abs(fd) <= 0.016:
+                pt_proj = pt_d - n_f * fd
+                try:
+                    new_el = doc.Create.NewFamilyInstance(best_face.Reference, pt_proj, hand_d, sym)
+                    face_dist = fd
+                    method_used = "PlanarFaceHosted"
+                except Exception:
+                    new_el = None
+
+    # 3. Tier 3: Universal Ephemeral ReferencePlane at exact (pt_d, n_d_target, hand_d)
     if new_el is None:
         try:
-            plane = DB.Plane.CreateByNormalAndOrigin(n_d_target, pt_d)
-            sp = DB.SketchPlane.Create(doc, plane)
-            new_el = doc.Create.NewFamilyInstance(sp.GetPlaneReference(), pt_d, hand_d, sym)
+            v_rp = ref_view or get_safe_view_for_refplane(doc)
+            up = DB.XYZ.BasisZ if abs(n_d_target.Z) < 0.9 else DB.XYZ.BasisX
+            tangent = n_d_target.CrossProduct(up).Normalize()
+            cut_vec = tangent.CrossProduct(n_d_target).Normalize()
+            rp = doc.Create.NewReferencePlane(pt_d, pt_d + tangent, cut_vec, v_rp)
+            new_el = doc.Create.NewFamilyInstance(rp.GetReference(), pt_d, hand_d, sym)
+            doc.Delete(rp.Id)
             face_dist = 0.0
-            method_used = "SketchPlane"
+            method_used = "EphemeralRefPlane"
         except Exception:
             new_el = None
 
-    # 3. Tertiary Fallback: CopyElements + 3D Rotate & Translate
+    # 4. Tier 4 Fallback: CopyElements + 3D Transform
     if new_el is None:
         copied_ids = DB.ElementTransformUtils.CopyElements(doc, List[DB.ElementId]([el_src.Id]), DB.XYZ.Zero)
         new_id = list(copied_ids)[0]
         new_el = doc.GetElement(new_id)
-        ang_s = math.atan2(f_src["wx"].Y, f_src["wx"].X)
-        ang_d = math.atan2(f_dst["wx"].Y, f_dst["wx"].X)
-        d_ang = ang_d - ang_s
-        if abs(d_ang) > 1e-5:
-            axis = DB.Line.CreateUnbound(pt_s, DB.XYZ.BasisZ)
-            DB.ElementTransformUtils.RotateElement(doc, new_id, axis, d_ang)
         cur_pt = new_el.Location.Point
         DB.ElementTransformUtils.MoveElement(doc, new_id, pt_d - cur_pt)
         method_used = "CopyTransform"
@@ -463,7 +650,7 @@ def place_single_component_3d(doc, el_src, f_src, f_dst, mode="9zone", copy_para
     if new_el is not None:
         if copy_params:
             copy_instance_parameters(el_src, new_el)
-        if method_used == "FaceHosted":
+        if method_used == "PlanarFaceHosted":
             p_off = new_el.get_Parameter(DB.BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM)
             if p_off and not p_off.IsReadOnly:
                 p_off.Set(face_dist if abs(face_dist) >= 0.001 else 0.0)
@@ -498,14 +685,12 @@ def copy_components_to_targets(
     }
 
     if not selected_components or not target_frames:
-        return summary
+        return summary, {}, {}
 
-    # Snapshot existing AssemblyType IDs & names for Lesson 13 protection
     existing_asm_types = {}
     for at in DB.FilteredElementCollector(doc).OfClass(DB.AssemblyType):
         existing_asm_types[at.Id.IntegerValue] = get_type_name(at)
 
-    # Pre-record original AssemblyType names of target assemblies
     target_orig_names = {}
     for tf in target_frames:
         asm_d = tf.get("asm")
@@ -514,12 +699,14 @@ def copy_components_to_targets(
             t_elem = doc.GetElement(tid) if tid else None
             target_orig_names[asm_d.Id.IntegerValue] = get_type_name(t_elem) or get_type_name(asm_d)
 
-    # Compute desired destination points first so we can check duplicates cleanly
+    ref_view = get_safe_view_for_refplane(doc)
+
     for tf in target_frames:
         asm_d = tf.get("asm")
         host_d = tf.get("host")
         t_label = get_assembly_mark_or_name(doc, asm_d) if asm_d else ("Wall_" + str(host_d.Id.IntegerValue))
-        _log("--- Dang xu ly Dich: {} (Host ID: {}) ---".format(t_label, host_d.Id.IntegerValue))
+        shape_tag = "Curved Arc" if tf.get("is_curved") else "Straight"
+        _log("--- Dang xu ly Dich: {} ({}, Host ID: {}) ---".format(t_label, shape_tag, host_d.Id.IntegerValue))
 
         existing_comps = list(tf.get("components", []))
         created_ids = []
@@ -530,15 +717,8 @@ def copy_components_to_targets(
             loc_s = el_src.Location
             if not isinstance(loc_s, DB.LocationPoint):
                 continue
-            pt_s = loc_s.Point
-            u_s = pt_s.DotProduct(src_frame["wx"])
-            v_s = pt_s.DotProduct(src_frame["wy"])
-            w_s = pt_s.DotProduct(src_frame["wz"])
 
-            u_d = map_coordinate_1d(u_s, src_frame["min_u"], src_frame["max_u"], tf["min_u"], tf["max_u"], mode=mode, clamp=True)
-            v_d = map_coordinate_1d(v_s, src_frame["min_v"], src_frame["max_v"], tf["min_v"], tf["max_v"], mode="9zone", clamp=False)
-            w_d = map_coordinate_1d(w_s, src_frame["min_w"], src_frame["max_w"], tf["min_w"], tf["max_w"], mode=mode, clamp=True)
-            pt_d_est = tf["wx"] * u_d + tf["wy"] * v_d + tf["wz"] * w_d
+            pt_d_est, _, _ = compute_target_point_and_vectors(el_src, src_frame, tf, mode=mode)
 
             # Check duplicate within 25 mm on same FamilySymbol
             src_sym_id = el_src.Symbol.Id.IntegerValue
@@ -566,7 +746,7 @@ def copy_components_to_targets(
 
             try:
                 new_el, pt_d, method_used = place_single_component_3d(
-                    doc, el_src, src_frame, tf, mode=mode, copy_params=copy_params
+                    doc, el_src, src_frame, tf, mode=mode, copy_params=copy_params, ref_view=ref_view
                 )
                 if new_el is not None:
                     created_ids.append(new_el.Id)
@@ -605,11 +785,7 @@ def copy_components_to_targets(
 
 
 def protect_assembly_type_names_post_commit(doc, target_frames, existing_asm_types, target_orig_names, log_fn=None):
-    """Lesson 13: Verify AssemblyType names after Transaction.Commit().
-    If Revit auto-generated a new AssemblyType name (e.g. 'Walls 1'), rename it back
-    to original. If Revit merged it into an existing AssemblyType, preserve the shared
-    type name and store the panel's original name in ALL_MODEL_MARK.
-    """
+    """Lesson 13: Verify AssemblyType names after Transaction.Commit()."""
     def _log(msg):
         if log_fn:
             log_fn(msg)
@@ -629,12 +805,10 @@ def protect_assembly_type_names_post_commit(doc, target_frames, existing_asm_typ
 
         if cur_type_name != orig_name:
             if new_tid.IntegerValue not in existing_asm_types:
-                # Newly spun-off AssemblyType: safe to rename back to orig_name
                 if set_type_name(new_type_elem, orig_name):
                     existing_asm_types[new_tid.IntegerValue] = orig_name
-                    _log("  [Info] Khoi phuc ten AssemblyType '{}' sau khi cap nhat cấu kiện.".format(orig_name))
+                    _log("  [Info] Khoi phuc ten AssemblyType '{}' sau khi cap nhat cau kien.".format(orig_name))
             else:
-                # Merged with an identical existing AssemblyType (Lesson 13)
                 p_mark = asm_d.get_Parameter(DB.BuiltInParameter.ALL_MODEL_MARK)
                 if p_mark and not p_mark.IsReadOnly:
                     p_mark.Set(orig_name)
@@ -679,8 +853,9 @@ class AssemblyItem(BindableItem):
         h_mm = int(round(frame["span_w"] * FT_TO_MM))
         t_mm = int(round(frame["span_v"] * FT_TO_MM))
         comp_cnt = len(frame["components"])
-        self._display_name = "{}  [Host: {} | {}x{}x{} mm | {} comps]".format(
-            self.name, host.Id.IntegerValue, l_mm, h_mm, t_mm, comp_cnt
+        arc_tag = " | CONG R={}mm".format(int(round(frame["arc_radius"] * FT_TO_MM))) if frame.get("is_curved") else ""
+        self._display_name = "{}  [Host: {} | {}x{}x{} mm{} | {} comps]".format(
+            self.name, host.Id.IntegerValue, l_mm, h_mm, t_mm, arc_tag, comp_cnt
         )
         self._is_selected = False
         self.on_selection_changed = None
@@ -824,7 +999,6 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
         self.chk_skip_dup.IsChecked = self.state.get("skip_dup", True)
         self.chk_overwrite_dup.IsChecked = self.state.get("overwrite_dup", False)
 
-        # Restore target selection flags
         sel_target_ids = self.state.get("selected_target_ids", set())
         for item in self.all_asm_items:
             item.IsSelected = (item.asm_id in sel_target_ids)
@@ -896,14 +1070,13 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
         l_mm = int(round(fr["span_u"] * FT_TO_MM))
         h_mm = int(round(fr["span_w"] * FT_TO_MM))
         t_mm = int(round(fr["span_v"] * FT_TO_MM))
+        geom_type = "Tường CONG (Arc R={}mm)".format(int(round(fr["arc_radius"] * FT_TO_MM))) if fr.get("is_curved") else "Tường THẲNG"
         self.txt_source_info.Text = (
-            "Nguồn: {} | Host ID: {} | Kích thước: {} x {} x {} mm | Trục AS-CAST: ({:.2f}, {:.2f}) | Tổng: {} phụ kiện".format(
-                src_item.name, fr["host"].Id.IntegerValue, l_mm, h_mm, t_mm,
-                fr["wy"].X, fr["wy"].Y, len(fr["components"])
+            "Nguồn: {} ({}) | Host ID: {} | Kích thước: {} x {} x {} mm | Tổng: {} phụ kiện".format(
+                src_item.name, geom_type, fr["host"].Id.IntegerValue, l_mm, h_mm, t_mm, len(fr["components"])
             )
         )
 
-        # Group components by (FamilyName, TypeName)
         groups = {}
         for comp in fr["components"]:
             fn, tn = get_family_and_type_names(comp)
@@ -1031,7 +1204,6 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
             UI.TaskDialog.Show("Lỗi thực thi", str(ex_run))
             return
 
-        # Post-commit Lesson 13 AssemblyType name protection
         if add_to_asm:
             t2 = DB.Transaction(self.doc, "HPCE - Restore Assembly Type Names")
             t2.Start()
@@ -1050,7 +1222,6 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
         except Exception:
             pass
 
-        # Refresh frame component counts in UI items
         for it in target_items:
             updated_frame = get_host_and_frame(self.doc, it.asm)
             if updated_frame:
@@ -1111,7 +1282,6 @@ def main():
         )
         return
 
-    # Pre-detect if user already selected an Assembly/Wall before launching tool
     initial_src_id = None
     try:
         sel_ids = uidoc.Selection.GetElementIds()
@@ -1124,7 +1294,6 @@ def main():
     except Exception:
         pass
 
-    # Default to first assembly that actually has components if nothing pre-selected
     if not initial_src_id:
         for it in all_asm_items:
             if len(it.frame["components"]) > 0:
@@ -1145,7 +1314,6 @@ def main():
         "log_text": "Sẵn sàng. Đã tải {} Precast Assemblies từ mô hình.\r\n".format(len(all_asm_items)),
     }
 
-    # GEMINI.md Lesson 3: Interactive Pick Loop outside ShowDialog()
     while True:
         win = CopyAssemblyComponentsWindow(xaml_str, doc, uidoc, all_asm_items, state)
         win.ShowDialog()
