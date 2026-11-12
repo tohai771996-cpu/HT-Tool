@@ -393,15 +393,25 @@ def get_host_and_frame(doc, asm_or_host, host_comps_map=None):
         mid_y = 0.5 * (min(y_projs) + max(y_projs))
         vote = 0.0
         for m in components:
+            fn, tn = get_family_and_type_names(m)
+            fn_low = (fn + " " + tn).lower()
+            is_face_acc = any(
+                kw in fn_low
+                for kw in ("cp", "plate", "ferrule", "recess", "rebate", "cast", "weld", "embed", "socket")
+            )
             mloc = m.Location
             mp = mloc.Point if isinstance(mloc, DB.LocationPoint) else None
-            if mp:
+            if mp and is_face_acc:
                 dy = mp.DotProduct(n0) - mid_y
-                fn, tn = get_family_and_type_names(m)
-                fn_low = (fn + " " + tn).lower()
-                if "cp1" in fn_low or "plate" in fn_low or "ferrule" in fn_low:
-                    if abs(dy) > 0.02:
-                        vote += (1.0 if dy > 0 else -1.0)
+                if abs(dy) > 0.02:
+                    vote += (1.0 if dy > 0 else -1.0)
+            try:
+                trz = m.GetTransform().BasisZ
+                d_norm = trz.DotProduct(n0)
+                if abs(d_norm) > 0.85 and is_face_acc:
+                    vote += (2.0 if d_norm > 0 else -2.0)
+            except Exception:
+                pass
         if vote < -0.5:
             wy = -n0
 
@@ -431,6 +441,25 @@ def get_host_and_frame(doc, asm_or_host, host_comps_map=None):
         "faces": planar_faces,
         "cyl_faces": cyl_faces,
     }
+
+
+def flip_frame_180(fr):
+    """Return a shallow copy of coordinate frame `fr` with its front/back normal (wy)
+    and longitudinal axis (wx) rotated 180 degrees around Z (wz).
+    Works seamlessly for both Straight Walls and Curved Walls (DB.Arc).
+    """
+    if not fr:
+        return None
+    f_new = dict(fr)
+    f_new["wx"] = -fr["wx"]
+    f_new["wy"] = -fr["wy"]
+    f_new["min_u"] = -fr["max_u"]
+    f_new["max_u"] = -fr["min_u"]
+    f_new["min_v"] = -fr["max_v"]
+    f_new["max_v"] = -fr["min_v"]
+    if fr.get("is_curved"):
+        f_new["radial_sign"] = -fr.get("radial_sign", 1.0)
+    return f_new
 
 
 def project_to_frame(fr, pt):
@@ -691,6 +720,7 @@ def copy_components_to_targets(
     copy_params=True,
     skip_dup=True,
     overwrite_dup=False,
+    flip_dir=False,
     log_fn=None,
 ):
     """Execute batch 3D component copying from src_frame to multiple target_frames
@@ -726,14 +756,16 @@ def copy_components_to_targets(
 
     ref_view = get_safe_view_for_refplane(doc)
 
-    for tf in target_frames:
+    for tf_raw in target_frames:
+        tf = flip_frame_180(tf_raw) if flip_dir else tf_raw
         asm_d = tf.get("asm")
         host_d = tf.get("host")
         t_label = get_assembly_mark_or_name(doc, asm_d) if asm_d else ("Wall_" + str(host_d.Id.IntegerValue))
         shape_tag = "Curved Arc" if tf.get("is_curved") else "Straight"
         kind_tag = "Assembly" if asm_d else "Tuong le (No Assembly)"
-        _log("--- Dang xu ly Dich: {} [{}, {}, Host ID: {}] ---".format(
-            t_label, kind_tag, shape_tag, host_d.Id.IntegerValue
+        flip_tag = " | FLIP 180 deg" if flip_dir else ""
+        _log("--- Dang xu ly Dich: {} [{}, {}, Host ID: {}{}] ---".format(
+            t_label, kind_tag, shape_tag, host_d.Id.IntegerValue, flip_tag
         ))
 
         existing_comps = list(tf.get("components", []))
@@ -1098,6 +1130,8 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
         self.chk_copy_params.IsChecked = self.state.get("copy_params", True)
         self.chk_skip_dup.IsChecked = self.state.get("skip_dup", True)
         self.chk_overwrite_dup.IsChecked = self.state.get("overwrite_dup", False)
+        if hasattr(self, "chk_flip_dir"):
+            self.chk_flip_dir.IsChecked = self.state.get("flip_dir", False)
 
         if hasattr(self, "chk_show_walls"):
             self.chk_show_walls.IsChecked = self.state.get("show_walls", True)
@@ -1126,6 +1160,8 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
         self.state["copy_params"] = bool(self.chk_copy_params.IsChecked)
         self.state["skip_dup"] = bool(self.chk_skip_dup.IsChecked)
         self.state["overwrite_dup"] = bool(self.chk_overwrite_dup.IsChecked)
+        if hasattr(self, "chk_flip_dir"):
+            self.state["flip_dir"] = bool(self.chk_flip_dir.IsChecked)
         if hasattr(self, "chk_show_walls"):
             self.state["show_walls"] = bool(self.chk_show_walls.IsChecked)
         if hasattr(self, "chk_only_picked"):
@@ -1304,10 +1340,11 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
         copy_params = self.state.get("copy_params", True)
         skip_dup = self.state.get("skip_dup", True)
         overwrite_dup = self.state.get("overwrite_dup", False)
+        flip_dir = self.state.get("flip_dir", False)
 
         self.append_log("==========================================================")
-        self.append_log("BẮT ĐẦU COPY {} COMPONENTS TỪ '{}' SANG {} ĐÍCH (Mode={})".format(
-            len(selected_comps), src_item.name, len(target_items), mode
+        self.append_log("BẮT ĐẦU COPY {} COMPONENTS TỪ '{}' SANG {} ĐÍCH (Mode={}, Flip180={})".format(
+            len(selected_comps), src_item.name, len(target_items), mode, flip_dir
         ))
 
         target_frames = []
@@ -1329,6 +1366,7 @@ class CopyAssemblyComponentsWindow(forms.WPFWindow):
                 copy_params=copy_params,
                 skip_dup=skip_dup,
                 overwrite_dup=overwrite_dup,
+                flip_dir=flip_dir,
                 log_fn=self.append_log,
             )
             self.doc.Regenerate()
@@ -1482,6 +1520,7 @@ def main():
         "copy_params": True,
         "skip_dup": True,
         "overwrite_dup": False,
+        "flip_dir": False,
         "show_walls": True,
         "only_picked": False,
         "log_text": "Sẵn sàng. Đã tải {} Assemblies và {} Tường lẻ (Standalone Walls).\r\n".format(asm_cnt, wall_cnt),

@@ -1,7 +1,7 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="HPCE - Copy Assembly Components (3D Precast Cloner)"
-        Width="1020" Height="750"
+        Width="1020" Height="765"
         WindowStartupLocation="CenterScreen"
         Background="#F8FAFC"
         FontFamily="Segoe UI">
@@ -129,6 +129,7 @@
                                 <CheckBox x:Name="chk_skip_dup" Grid.Column="0" Content="Bỏ qua nếu trùng vị trí (&lt; 25mm)" IsChecked="True" FontSize="11.5"/>
                                 <CheckBox x:Name="chk_overwrite_dup" Grid.Column="1" Content="Ghi đè (Xóa cũ) nếu trùng" IsChecked="False" FontSize="11.5"/>
                             </Grid>
+                            <CheckBox x:Name="chk_flip_dir" Content="🔄 Đảo ngược mặt trước/sau Tường đích 180° (Flip Target Orientation)" IsChecked="False" FontSize="11.5" Margin="0,4,0,0" Foreground="#B45309" FontWeight="SemiBold" ToolTip="Tích chọn nếu phụ kiện copy sang Tường/Assembly đích bị ngược mặt trước/sau hoặc ngược trái/phải 180°"/>
                         </StackPanel>
                     </Border>
                 </Grid>
