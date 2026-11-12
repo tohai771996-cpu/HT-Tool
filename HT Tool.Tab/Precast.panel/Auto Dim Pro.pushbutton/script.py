@@ -21,6 +21,8 @@ __author__ = "Hai To"
 __persistentengine__ = True
 
 import os
+import math
+import codecs
 import clr
 clr.AddReference("RevitAPI")
 clr.AddReference("RevitAPIUI")
@@ -32,7 +34,7 @@ from Autodesk.Revit.DB import (
     BuiltInCategory, BuiltInParameter, ElementId, FilteredElementCollector,
     DimensionType, DimensionStyleType, Line, XYZ, Reference, ReferenceArray,
     FamilyInstance, FamilyInstanceReferenceType, Wall, Solid, PlanarFace,
-    GeometryInstance, Options, GraphicsStyleType
+    GeometryInstance, Options, GraphicsStyleType, Transaction
 )
 from pyrevit import forms, revit, script
 import System
@@ -41,6 +43,26 @@ import System.Windows.Media as WpfMedia
 import System.Windows.Shapes as WpfShapes
 import System.Windows.Controls as WpfControls
 from System.Windows.Controls.Primitives import ButtonBase
+
+# Self-healing WPFWindow Monkey-Patch (GEMINI.md Lesson 10)
+try:
+    if hasattr(forms, "WPFWindow"):
+        _orig_contrast = getattr(forms.WPFWindow, "apply_contrast_foregrounds", None)
+        if _orig_contrast:
+            def _safe_contrast(self):
+                try:
+                    res = self.Resources
+                    if res:
+                        fg = res["pyRevitWindowForegroundBrush"]
+                        bg = res["pyRevitWindowBackgroundBrush"]
+                        if fg is None or not hasattr(fg, "Color") or bg is None or not hasattr(bg, "Color"):
+                            return
+                        _orig_contrast(self)
+                except Exception:
+                    pass
+            forms.WPFWindow.apply_contrast_foregrounds = _safe_contrast
+except Exception:
+    pass
 
 PALETTE_HEX = [
     "#0284C7", # Sky Blue
@@ -119,9 +141,6 @@ def extract_wall_2d_loops(wall, view):
     return outer_pts, openings_pts
 
 
-doc   = revit.doc
-uidoc = revit.uidoc
-
 MM_TO_FEET = 1.0 / 304.8
 FEET_TO_MM = 304.8
 
@@ -129,23 +148,32 @@ FEET_TO_MM = 304.8
 class FamilyItemViewModel(object):
     def __init__(self, family_name, elements, is_checked=True):
         self.FamilyName = family_name
-        self.Elements = elements
-        self.Count = len(elements)
+        self.ElementIds = [e.Id.IntegerValue for e in elements if e and hasattr(e, 'Id')]
+        self.Count = len(self.ElementIds)
         self.DisplayName = "{} ({} instances)".format(family_name, self.Count)
         self.IsChecked = is_checked
 
 
 class AutoDimAssemblyWindow(forms.WPFWindow):
     def __init__(self, xaml_path, view_name, assembly_name, family_items, dim_types, spot_types, config):
-        forms.WPFWindow.__init__(self, xaml_path)
+        with codecs.open(xaml_path, 'r', 'utf-8-sig') as f:
+            xaml_str = f.read().strip()
+        if xaml_str.startswith(u'\ufeff'):
+            xaml_str = xaml_str[1:]
+        forms.WPFWindow.__init__(self, xaml_str, literal_string=True)
         self.confirmed = False
         self.family_items = family_items
-        self.dim_types = dim_types
-        self.spot_types = spot_types
-        self.selected_dim_type = None
-        self.selected_spot_type = None
+        self.dim_type_ids = [(name, dt.Id.IntegerValue) for name, dt in dim_types if dt and hasattr(dt, 'Id')]
+        self.spot_type_ids = [(name, st.Id.IntegerValue) for name, st in spot_types if st and hasattr(st, 'Id')]
+        self.selected_dim_type_id = None
+        self.selected_spot_type_top_id = None
+        self.selected_spot_type_bottom_id = None
         self.include_overall = True
         self.auto_spot_elev = True
+        self.all_element_ids = []
+        self.scanned_view_id = None
+        self.ext_handler = None
+        self.ext_event = None
 
         self.lblSubTitle.Text = "Assembly: {} | View: {}".format(assembly_name, view_name)
         
@@ -166,17 +194,18 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
         self.lstFamilies.ItemsSource = self.family_items
 
         # Populate Dim Types
-        type_names = [name for name, dt in self.dim_types]
+        type_names = [name for name, _ in self.dim_type_ids]
         self.cboDimType.ItemsSource = type_names
         default_idx = 0
         for i, name in enumerate(type_names):
             if "2.5 MS ARIAL NARROW" in name:
                 default_idx = i
                 break
-        self.cboDimType.SelectedIndex = default_idx
+        if type_names:
+            self.cboDimType.SelectedIndex = default_idx
 
         # Populate Spot Elevation Types (Default: Top -> "1. TOP - SD", Bottom -> "1. BOP - SD")
-        spot_names = [name for name, dt in self.spot_types]
+        spot_names = [name for name, _ in self.spot_type_ids]
         self.cboSpotTypeTop.ItemsSource = spot_names
         self.cboSpotTypeBottom.ItemsSource = spot_names
 
@@ -235,6 +264,7 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
         self.btnSelectNone.Click += self._on_select_none
         self.btnClose.Click += self._on_close
         self.btnRun.Click += self._on_run
+        self.Closed += self._on_window_closed
 
         # 2D Live Preview caching & event wiring
         self.preview_wall_outer = []
@@ -293,20 +323,37 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
         except Exception:
             pass
 
-    def _on_close(self, sender, e):
+    def _on_window_closed(self, sender, e):
         self._save_current_settings()
+        try:
+            if self.ext_handler:
+                self.ext_handler.ui = None
+            if self.ext_event:
+                self.ext_event.Dispose()
+                self.ext_event = None
+        except Exception:
+            pass
+
+    def _on_close(self, sender, e):
         self.Close()
 
     def _on_scan(self, sender, e):
-        from Autodesk.Revit.DB import BuiltInParameter, ElementId, FilteredElementCollector, BuiltInCategory, FamilyInstance, Wall
-        from pyrevit import HOST_APP
+        """Modeless-safe Scan button handler: always delegates Revit API work to ExternalEvent."""
+        if self.ext_handler and self.ext_event:
+            self.lblStatus.Text = "Scanning active view via ExternalEvent..."
+            self.lblStatus.Foreground = System.Windows.Media.Brushes.Orange
+            self.ext_handler.action = 'SCAN'
+            self.ext_event.Raise()
 
-        uiapp = HOST_APP.uiapp
-        doc = uiapp.ActiveUIDocument.Document
+    def execute_scan_in_api_context(self, doc, uidoc):
+        """Must ONLY be called inside a valid Revit API Context (main() or IExternalEventHandler.Execute)."""
         active_view = doc.ActiveView
 
-        if not active_view or active_view.IsTemplate:
-            self.lblSubTitle.Text = "Please activate a valid Project View."
+        if not active_view or active_view.IsTemplate or isinstance(active_view, DB.ViewSheet if hasattr(DB, 'ViewSheet') else type(None)):
+            self.lblSubTitle.Text = "Please activate a valid Project/Assembly View."
+            self.lblSubTitle.Foreground = System.Windows.Media.Brushes.OrangeRed
+            self.lblStatus.Text = "Active view is not a valid model/assembly view."
+            self.lblStatus.Foreground = System.Windows.Media.Brushes.OrangeRed
             return
 
         assembly_name = "None"
@@ -321,17 +368,23 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
         if assembly_inst:
             for mid in assembly_inst.GetMemberIds():
                 e_inst = doc.GetElement(mid)
-                if e_inst: all_elements.append(e_inst)
+                if e_inst and e_inst.IsValidObject:
+                    all_elements.append(e_inst)
         else:
             walls_col = FilteredElementCollector(doc, active_view.Id).OfCategory(BuiltInCategory.OST_Walls).WhereElementIsNotElementType().ToElements()
             fams_col = FilteredElementCollector(doc, active_view.Id).OfClass(FamilyInstance).ToElements()
-            all_elements = list(walls_col) + list(fams_col)
+            all_elements = [e for e in (list(walls_col) + list(fams_col)) if e and e.IsValidObject]
 
         walls = [e_inst for e_inst in all_elements if isinstance(e_inst, Wall)]
         if not walls:
             self.lblSubTitle.Text = "No Wall found in current view/assembly."
+            self.lblSubTitle.Foreground = System.Windows.Media.Brushes.OrangeRed
+            self.lblStatus.Text = "No Wall found in current view."
+            self.lblStatus.Foreground = System.Windows.Media.Brushes.OrangeRed
             self.family_items = []
             self.lstFamilies.ItemsSource = None
+            self.preview_wall_outer = []
+            self.redraw_preview()
             return
             
         fam_dict = {}
@@ -339,7 +392,12 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
             if isinstance(e_inst, FamilyInstance):
                 sym = e_inst.Symbol
                 fname = sym.FamilyName if sym else "Unknown"
-                if fname not in fam_dict: fam_dict[fname] = []
+                fname_low = fname.lower()
+                # Filter out pure VOID cutting families while keeping Void Tube (GEMINI.md Lesson 11)
+                if "void" in fname_low and "tube" not in fname_low:
+                    continue
+                if fname not in fam_dict:
+                    fam_dict[fname] = []
                 fam_dict[fname].append(e_inst)
 
         config = script.get_config()
@@ -355,13 +413,21 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
         self.lstFamilies.ItemsSource = self.family_items
         self.lblSubTitle.Text = "Assembly: {} | View: {}".format(assembly_name, active_view.Name)
         self.lblSubTitle.Foreground = System.Windows.Media.Brushes.Green
+        self.lblStatus.Text = "Scanned: {} families in '{}'.".format(len(fam_view_models), active_view.Name)
+        self.lblStatus.Foreground = System.Windows.Media.Brushes.Green
         
-        # Save elements for RUN
-        global ext_handler
-        ext_handler.all_elements = all_elements
+        # Store ONLY ElementIds (never keep raw C++ Element pointers across modeless frames!)
+        self.all_element_ids = [e.Id.IntegerValue for e in all_elements if e and hasattr(e, 'Id')]
+        self.scanned_view_id = active_view.Id.IntegerValue
+        if self.ext_handler:
+            self.ext_handler.all_element_ids = list(self.all_element_ids)
+            self.ext_handler.scanned_view_id = self.scanned_view_id
 
         # Extract 2D Wall profile & Openings for Simulation Canvas
-        wall_outer, wall_openings = extract_wall_2d_loops(walls[0], active_view)
+        try:
+            wall_outer, wall_openings = extract_wall_2d_loops(walls[0], active_view)
+        except Exception:
+            wall_outer, wall_openings = None, []
         if not wall_outer:
             bb = walls[0].get_BoundingBox(active_view)
             if bb:
@@ -391,6 +457,8 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
                 sym = e_inst.Symbol
                 fname = sym.FamilyName if sym else "Unknown"
                 fname_lower = fname.lower()
+                if "void" in fname_lower and "tube" not in fname_lower:
+                    continue
 
                 # Extract exact boundaries for Plate families
                 p_info = None
@@ -421,14 +489,18 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
                     w_ft = 65.0 * MM_TO_FEET
                     u_mid = loc_pt.DotProduct(view_right) if loc_pt else None
 
-                    if is_void:
-                        t_info = get_void_tube_info(e_inst, active_view, wall_v_min, wall_v_max)
-                        h_ft = t_info['h_ft']
-                        v_center = wall_v_max - h_ft * 0.5
-                    else:
-                        t_info = get_grout_tube_info(e_inst, active_view, wall_v_min, wall_v_max)
-                        h_ft = t_info['h_ft']
-                        v_center = wall_v_min + h_ft * 0.5
+                    try:
+                        if is_void:
+                            t_info = get_void_tube_info(e_inst, active_view, wall_v_min, wall_v_max)
+                            h_ft = t_info['h_ft']
+                            v_center = wall_v_max - h_ft * 0.5
+                        else:
+                            t_info = get_grout_tube_info(e_inst, active_view, wall_v_min, wall_v_max)
+                            h_ft = t_info['h_ft']
+                            v_center = wall_v_min + h_ft * 0.5
+                    except Exception:
+                        h_ft = 1100.0 * MM_TO_FEET
+                        v_center = (wall_v_max - h_ft * 0.5) if is_void else (wall_v_min + h_ft * 0.5)
 
                     if u_mid is not None:
                         elem_pts.append({
@@ -1160,13 +1232,13 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
             cx_lead, _ = to_c(u_pos_spot, 0)
             cx_corner, cy_corner = to_c(wall_u_min, wall_v_max)
             draw_ext_line(cx_lead, cy_corner, cx_corner, cy_corner)
-            draw_text("▲ Top EL", cx_lead - 48, cy_corner - 6, "#10B981", font_size=9, is_bold=True)
+            draw_text(u"▲ Top EL", cx_lead - 48, cy_corner - 6, "#10B981", font_size=9, is_bold=True)
 
         if self.chkSpotElevBottom.IsChecked:
             cx_lead, _ = to_c(u_pos_spot, 0)
             cx_corner, cy_corner = to_c(wall_u_min, wall_v_min)
             draw_ext_line(cx_lead, cy_corner, cx_corner, cy_corner)
-            draw_text("▼ Bot EL", cx_lead - 48, cy_corner - 6, "#10B981", font_size=9, is_bold=True)
+            draw_text(u"▼ Bot EL", cx_lead - 48, cy_corner - 6, "#10B981", font_size=9, is_bold=True)
 
         # 9. Diagonal Dimension (Bottom-Left to Top-Right)
         if hasattr(self, 'chkDiagonalDim') and self.chkDiagonalDim.IsChecked:
@@ -1200,23 +1272,24 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
 
     def _on_run(self, sender, e):
         sel_name = self.cboDimType.SelectedItem
-        for name, dt in self.dim_types:
+        self.selected_dim_type_id = None
+        for name, dt_id in self.dim_type_ids:
             if name == sel_name:
-                self.selected_dim_type = dt
+                self.selected_dim_type_id = dt_id
                 break
                 
-        self.selected_spot_type_top = None
+        self.selected_spot_type_top_id = None
         sel_spot_top = self.cboSpotTypeTop.SelectedItem
-        for name, st in self.spot_types:
+        for name, st_id in self.spot_type_ids:
             if name == sel_spot_top:
-                self.selected_spot_type_top = st
+                self.selected_spot_type_top_id = st_id
                 break
 
-        self.selected_spot_type_bottom = None
+        self.selected_spot_type_bottom_id = None
         sel_spot_bottom = self.cboSpotTypeBottom.SelectedItem
-        for name, st in self.spot_types:
+        for name, st_id in self.spot_type_ids:
             if name == sel_spot_bottom:
-                self.selected_spot_type_bottom = st
+                self.selected_spot_type_bottom_id = st_id
                 break
 
         try:
@@ -1247,9 +1320,9 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
         self.lblStatus.Text = "Running Auto Dim..."
         self.lblStatus.Foreground = System.Windows.Media.Brushes.Orange
         self._save_current_settings()
-        global ext_handler, ext_event
-        ext_handler.action = 'RUN'
-        ext_event.Raise()
+        if self.ext_handler and self.ext_event:
+            self.ext_handler.action = 'RUN'
+            self.ext_event.Raise()
 
 
 
@@ -1332,6 +1405,80 @@ def get_wall_boundary_edges(wall, view):
     }
 
 
+def resolve_wall_corner_endpoint_ref(wall, view, target_u, target_v):
+    """Find the native 3D Wall Corner Vertex Reference (edge.GetEndPointReference(0/1))
+    closest to (target_u, target_v) on the front face of `wall` (GEMINI.md Lesson 24).
+    """
+    if not wall or not view:
+        return None
+    vr = view.RightDirection
+    vu = view.UpDirection
+    vd = view.ViewDirection
+
+    opt = Options()
+    opt.View = view
+    opt.ComputeReferences = True
+    opt.IncludeNonVisibleObjects = False
+    geom = wall.get_Geometry(opt)
+    if not geom:
+        return None
+
+    cands = []
+    for obj in geom:
+        if isinstance(obj, Solid) and obj.Edges.Size > 0:
+            for edge in obj.Edges:
+                try:
+                    crv = edge.AsCurve()
+                    if not crv:
+                        continue
+                    for ep_idx in (0, 1):
+                        ep_ref = edge.GetEndPointReference(ep_idx)
+                        if ep_ref is None:
+                            continue
+                        pt = crv.GetEndPoint(ep_idx)
+                        u = pt.DotProduct(vr)
+                        v = pt.DotProduct(vu)
+                        w_depth = pt.DotProduct(vd)
+                        dist_2d = math.hypot(u - target_u, v - target_v)
+                        cands.append((dist_2d, -w_depth, ep_ref))
+                except Exception:
+                    pass
+    if not cands:
+        return None
+    cands.sort(key=lambda x: (round(x[0], 3), x[1]))
+    if cands[0][0] <= 1.5:
+        return cands[0][2]
+    return None
+
+
+def build_deduped_ref_array(start_ref, start_coord, mid_pairs, end_ref, end_coord, min_gap_ft=0.01):
+    """Build a ReferenceArray guaranteed to have no two references within `min_gap_ft` (~3mm)
+    along the dimension axis, preventing zero-length segments and native C++ Dimension solver crashes.
+    `mid_pairs` is a list of `(ref, coord)`.
+    """
+    ref_arr = ReferenceArray()
+    coords_used = []
+
+    if start_ref is not None:
+        ref_arr.Append(start_ref)
+        coords_used.append(start_coord)
+
+    sorted_mids = sorted([p for p in mid_pairs if p[0] is not None], key=lambda x: x[1])
+    for r, c in sorted_mids:
+        if end_coord is not None and abs(c - end_coord) < min_gap_ft:
+            continue
+        if any(abs(c - prev_c) < min_gap_ft for prev_c in coords_used):
+            continue
+        ref_arr.Append(r)
+        coords_used.append(c)
+
+    if end_ref is not None:
+        if not coords_used or end_coord is None or abs(end_coord - coords_used[-1]) >= min_gap_ft:
+            ref_arr.Append(end_ref)
+
+    return ref_arr
+
+
 def get_side_lifter_reference(instance, view):
     """Extract a horizontal reference (for vertical dimensioning) from side lifter."""
     doc = instance.Document
@@ -1400,6 +1547,7 @@ def get_side_lifter_reference(instance, view):
 
 def get_horizontal_reference(instance, view, prefer_top=True):
     """Extract top or bottom horizontal reference from symbol geometry."""
+    doc = instance.Document
     view_up = view.UpDirection
     opt = Options()
     opt.View = view
@@ -1471,7 +1619,7 @@ def get_grout_tube_info(instance, view, wall_v_min, wall_v_max):
     nominal_h_ft = None
     import re
     # Extract nominal height from type name (e.g. "HPCE - 200D - Ø70 - 1100 - NF" or "950")
-    matches = re.findall(r'(?<!\d)(?:Ø70\s*-\s*)?([4-9]\d{2}|1[0-4]\d{2})(?!\d)', sname)
+    matches = re.findall(u'(?<!\\d)(?:Ø70\\s*-\\s*)?([4-9]\\d{2}|1[0-4]\\d{2})(?!\\d)', sname)
     if matches:
         try:
             val_mm = float(matches[-1])
@@ -1579,7 +1727,7 @@ def get_void_tube_info(instance, view, wall_v_min, wall_v_max):
     
     nominal_h_ft = None
     import re
-    matches = re.findall(r'(?<!\d)(?:Ø70\s*-\s*)?([4-9]\d{2}|1[0-4]\d{2})(?!\d)', sname)
+    matches = re.findall(u'(?<!\\d)(?:Ø70\\s*-\\s*)?([4-9]\\d{2}|1[0-4]\\d{2})(?!\\d)', sname)
     if matches:
         try:
             val_mm = float(matches[-1])
@@ -1623,6 +1771,7 @@ def get_void_tube_info(instance, view, wall_v_min, wall_v_max):
 
 def get_vertical_reference(instance, view):
     """Extract a vertical reference (Left/Right) from symbol geometry."""
+    doc = instance.Document
     view_right = view.RightDirection
     opt = Options()
     opt.View = view
@@ -1757,15 +1906,16 @@ def get_plate_boundary_refs(instance, view):
     if u_min_face is not None and u_max_face is not None and (u_max_face - u_min_face) > 0.05:
         u_min, u_max = u_min_face, u_max_face
 
+    doc = instance.Document
     def to_inst_ref(r):
         if not r: return None
-        rep = r.ConvertToStableRepresentation(doc)
-        if ":INSTANCE:" not in rep:
-            inst_rep = "{}:0:INSTANCE:{}".format(instance.UniqueId, rep)
-            try:
+        try:
+            rep = r.ConvertToStableRepresentation(doc)
+            if ":INSTANCE:" not in rep:
+                inst_rep = "{}:0:INSTANCE:{}".format(instance.UniqueId, rep)
                 return Reference.ParseFromStableRepresentation(doc, inst_rep)
-            except Exception:
-                return r
+        except Exception:
+            return r
         return r
 
     return {
@@ -1866,9 +2016,11 @@ def get_wall_openings_from_geometry(wall, view):
 
 
 def safe_create_dim(doc, view, line, ref_arr, dim_type, is_overall=False):
+    if not ref_arr or ref_arr.Size < 2:
+        return None
     try:
         d = doc.Create.NewDimension(view, line, ref_arr, dim_type)
-        if not is_overall and d.References.Size <= 2:
+        if d and not is_overall and d.References.Size <= 2:
             doc.Delete(d.Id)
             return None
         return d
@@ -1883,30 +2035,50 @@ class AutoDimLiveHandler(IExternalEventHandler):
         self.ui = None
         self.action = None
         self.config = script.get_config()
-        self.dim_types = []
-        self.overall_dim_type = None
-        self.all_elements = []
+        self.dim_type_ids = []
+        self.overall_dim_type_id = None
+        self.all_element_ids = []
+        self.scanned_view_id = None
 
     def update_status(self, text, color_str):
-        if not self.ui: return
-        import System
-        from System import Action
-        def set_status():
-            self.ui.lblStatus.Text = text
-            if color_str == 'Red':
-                self.ui.lblStatus.Foreground = System.Windows.Media.Brushes.Red
-            elif color_str == 'OrangeRed':
-                self.ui.lblStatus.Foreground = System.Windows.Media.Brushes.OrangeRed
-            elif color_str == 'Green':
-                self.ui.lblStatus.Foreground = System.Windows.Media.Brushes.Green
-        self.ui.Dispatcher.Invoke(Action(set_status))
+        if not self.ui:
+            return
+        try:
+            def set_status():
+                if not self.ui:
+                    return
+                self.ui.lblStatus.Text = text
+                if color_str == 'Red':
+                    self.ui.lblStatus.Foreground = System.Windows.Media.Brushes.Red
+                elif color_str == 'OrangeRed':
+                    self.ui.lblStatus.Foreground = System.Windows.Media.Brushes.OrangeRed
+                elif color_str == 'Green':
+                    self.ui.lblStatus.Foreground = System.Windows.Media.Brushes.Green
+                elif color_str == 'Orange':
+                    self.ui.lblStatus.Foreground = System.Windows.Media.Brushes.Orange
+
+            if self.ui.Dispatcher.CheckAccess():
+                set_status()
+            else:
+                from System import Action
+                self.ui.Dispatcher.BeginInvoke(Action(set_status))
+        except Exception:
+            pass
 
     def Execute(self, app):
         try:
             uiapp = app
             uidoc = uiapp.ActiveUIDocument
+            if not uidoc or not uidoc.Document:
+                self.update_status("No active Revit document.", 'OrangeRed')
+                return
             doc = uidoc.Document
-            if self.action == 'RUN':
+            act = self.action
+            self.action = None
+            if act == 'SCAN':
+                if self.ui:
+                    self.ui.execute_scan_in_api_context(doc, uidoc)
+            elif act == 'RUN':
                 self.do_run(doc, uidoc)
         except Exception as e:
             import traceback
@@ -1914,25 +2086,32 @@ class AutoDimLiveHandler(IExternalEventHandler):
             self.update_status("ERROR: {}".format(str(e)), 'Red')
 
     def do_run(self, doc, uidoc):
-        import Autodesk.Revit.DB as DB
-        from pyrevit import forms, revit
         active_view = doc.ActiveView
         win = self.ui
+        if not win or not active_view or active_view.IsTemplate:
+            self.update_status("Please activate a valid model/assembly view.", 'OrangeRed')
+            return
+
+        # If user switched views in modeless mode without clicking Scan View, auto-scan first
+        if getattr(win, 'scanned_view_id', None) != active_view.Id.IntegerValue:
+            win.execute_scan_in_api_context(doc, uidoc)
+
         config = self.config
-        all_elements = getattr(self, 'all_elements', [])
+        all_element_ids = getattr(win, 'all_element_ids', None) or getattr(self, 'all_element_ids', [])
+        all_elements = []
+        for eid in all_element_ids:
+            try:
+                el = doc.GetElement(ElementId(int(eid)))
+                if el is not None and el.IsValidObject:
+                    all_elements.append(el)
+            except Exception:
+                pass
+
         walls = [e for e in all_elements if isinstance(e, Wall)]
         if not walls:
             self.update_status("No Wall found. Please SCAN first.", 'OrangeRed')
             return
         target_wall = walls[0]
-
-        fam_dict = {}
-        for e in all_elements:
-            if isinstance(e, FamilyInstance):
-                sym = e.Symbol
-                fname = sym.FamilyName if sym else "Unknown"
-                if fname not in fam_dict: fam_dict[fname] = []
-                fam_dict[fname].append(e)
 
         fam_view_models = win.family_items
 
@@ -1952,7 +2131,10 @@ class AutoDimLiveHandler(IExternalEventHandler):
             "spacing": win.layer_spacing
         }
         config.set_option("dim_offsets", new_offsets)
-        script.save_config()
+        try:
+            script.save_config()
+        except Exception:
+            pass
 
         # Extract wall boundaries
         boundary_info = get_wall_boundary_edges(target_wall, active_view)
@@ -1976,11 +2158,26 @@ class AutoDimLiveHandler(IExternalEventHandler):
 
         origin_proj = front_pt
 
-        dim_types = self.dim_types
-        overall_dim_type = self.overall_dim_type
-        sel_dim_type = win.selected_dim_type or (dim_types[0][1] if dim_types else None)
+        # Resolve DimensionType and SpotDimensionType freshly from current `doc` by ElementId
+        sel_dim_type = None
+        if getattr(win, 'selected_dim_type_id', None):
+            sel_dim_type = doc.GetElement(ElementId(int(win.selected_dim_type_id)))
+        if not sel_dim_type and self.dim_type_ids:
+            sel_dim_type = doc.GetElement(ElementId(int(self.dim_type_ids[0][1])))
+
+        overall_dim_type = None
+        if self.overall_dim_type_id:
+            overall_dim_type = doc.GetElement(ElementId(int(self.overall_dim_type_id)))
         if not overall_dim_type:
             overall_dim_type = sel_dim_type
+
+        spot_type_top = None
+        if getattr(win, 'selected_spot_type_top_id', None):
+            spot_type_top = doc.GetElement(ElementId(int(win.selected_spot_type_top_id)))
+
+        spot_type_bottom = None
+        if getattr(win, 'selected_spot_type_bottom_id', None):
+            spot_type_bottom = doc.GetElement(ElementId(int(win.selected_spot_type_bottom_id)))
 
         # Offset layers (in mm)
         top_offset_mm = win.top_offset
@@ -1990,7 +2187,9 @@ class AutoDimLiveHandler(IExternalEventHandler):
 
         created_dims = []
 
-        with revit.Transaction("Auto Dim Assembly Elements"):
+        t = Transaction(doc, "Auto Dim Assembly Elements")
+        t.Start()
+        try:
             # Auto-dimension Wall Topology Openings
             wall_openings = get_wall_openings_from_geometry(target_wall, active_view)
             for op in wall_openings:
@@ -2003,12 +2202,14 @@ class AutoDimLiveHandler(IExternalEventHandler):
                 
                 p1_h = origin_proj + view_right * (min_h - 1.0) + view_up * (op["center_v"] - origin_proj.DotProduct(view_up))
                 p2_h = origin_proj + view_right * (max_h + 1.0) + view_up * (op["center_v"] - origin_proj.DotProduct(view_up))
-                dim_line_h = Line.CreateBound(p1_h, p2_h)
-                try:
-                    d = doc.Create.NewDimension(active_view, dim_line_h, ref_arr_h, sel_dim_type)
-                    created_dims.append(d)
-                except Exception:
-                    pass
+                if p1_h.DistanceTo(p2_h) > 0.05:
+                    dim_line_h = Line.CreateBound(p1_h, p2_h)
+                    try:
+                        d = doc.Create.NewDimension(active_view, dim_line_h, ref_arr_h, sel_dim_type)
+                        if d:
+                            created_dims.append(d)
+                    except Exception:
+                        pass
                     
                 # Vertical dim through center of opening
                 ref_arr_v = ReferenceArray()
@@ -2019,12 +2220,14 @@ class AutoDimLiveHandler(IExternalEventHandler):
                 
                 p1_v = origin_proj + view_right * (op["center_h"] - origin_proj.DotProduct(view_right)) + view_up * (min_v - 1.0)
                 p2_v = origin_proj + view_right * (op["center_h"] - origin_proj.DotProduct(view_right)) + view_up * (max_v + 1.0)
-                dim_line_v = Line.CreateBound(p1_v, p2_v)
-                try:
-                    d = doc.Create.NewDimension(active_view, dim_line_v, ref_arr_v, sel_dim_type)
-                    created_dims.append(d)
-                except Exception:
-                    pass
+                if p1_v.DistanceTo(p2_v) > 0.05:
+                    dim_line_v = Line.CreateBound(p1_v, p2_v)
+                    try:
+                        d = doc.Create.NewDimension(active_view, dim_line_v, ref_arr_v, sel_dim_type)
+                        if d:
+                            created_dims.append(d)
+                    except Exception:
+                        pass
 
             # Process each selected family
             for vm in fam_view_models:
@@ -2032,7 +2235,16 @@ class AutoDimLiveHandler(IExternalEventHandler):
                     continue
 
                 fname = vm.FamilyName
-                instances = vm.Elements
+                instances = []
+                for eid in getattr(vm, 'ElementIds', []):
+                    try:
+                        inst_el = doc.GetElement(ElementId(int(eid)))
+                        if inst_el is not None and inst_el.IsValidObject:
+                            instances.append(inst_el)
+                    except Exception:
+                        pass
+                if not instances:
+                    continue
                 fname_lower = fname.lower()
 
                 # 1. Void Tubes
@@ -2045,33 +2257,32 @@ class AutoDimLiveHandler(IExternalEventHandler):
                             tubes.append((inst, h_val))
                     tubes.sort(key=lambda item: item[1])
 
-                    ref_arr = ReferenceArray()
-                    ref_arr.Append(left_ref)
-                    has_tube_ref = False
+                    mid_pairs = []
                     for inst, h in tubes:
                         refs = inst.GetReferences(FamilyInstanceReferenceType.CenterFrontBack)
                         if not refs:
                             refs = inst.GetReferences(FamilyInstanceReferenceType.CenterLeftRight)
                         if refs and len(refs) > 0:
-                            ref_arr.Append(refs[0])
-                            has_tube_ref = True
-                    ref_arr.Append(right_ref)
+                            mid_pairs.append((refs[0], h))
 
-                    if has_tube_ref:
+                    ref_arr = build_deduped_ref_array(left_ref, min_h, mid_pairs, right_ref, max_h)
+
+                    if ref_arr.Size >= 3:
                         v_pos = max_v + win.top_offset * MM_TO_FEET
                         p1 = origin_proj + view_right * (min_h - 1.0) + view_up * (v_pos - origin_proj.DotProduct(view_up))
-                        p2 = origin_proj + view_right * (max_h - 1.0) + view_up * (v_pos - origin_proj.DotProduct(view_up))
-                        dim_line = Line.CreateBound(p1, p2)
-                        try:
-                            d = doc.Create.NewDimension(active_view, dim_line, ref_arr, sel_dim_type)
-                            if d and d.References.Size > 2:
-                                created_dims.append(d)
-                            elif d:
-                                doc.Delete(d.Id)
-                        except Exception:
-                            pass
+                        p2 = origin_proj + view_right * (max_h + 1.0) + view_up * (v_pos - origin_proj.DotProduct(view_up))
+                        if p1.DistanceTo(p2) > 0.05:
+                            dim_line = Line.CreateBound(p1, p2)
+                            try:
+                                d = doc.Create.NewDimension(active_view, dim_line, ref_arr, sel_dim_type)
+                                if d and d.References.Size > 2:
+                                    created_dims.append(d)
+                                elif d:
+                                    doc.Delete(d.Id)
+                            except Exception:
+                                pass
                     
-                    # --- DIM CHIá»€U CAO VOID TUBE ---
+                    # --- DIM CHIEU CAO VOID TUBE ---
                     if tubes:
                         first_tube = tubes[0][0]
                         bottom_ref_tube = get_horizontal_reference(first_tube, active_view, prefer_top=False)
@@ -2082,18 +2293,20 @@ class AutoDimLiveHandler(IExternalEventHandler):
                             if refs: bottom_ref_tube = refs[0]
                         if bottom_ref_tube:
                             ref_arr_v = ReferenceArray()
-                            ref_arr_v.Append(top_ref)  # Äá»‰nh tÆ°á»ng
-                            ref_arr_v.Append(bottom_ref_tube) # ÄÃ¡y á»‘ng Void
+                            ref_arr_v.Append(top_ref)
+                            ref_arr_v.Append(bottom_ref_tube)
                             
                             h_pos = min_h - (win.left_offset + 1 * layer_spacing_mm) * MM_TO_FEET
                             p1 = origin_proj + view_right * (h_pos - origin_proj.DotProduct(view_right)) + view_up * (min_v - 1.0)
                             p2 = origin_proj + view_right * (h_pos - origin_proj.DotProduct(view_right)) + view_up * (max_v + 1.0)
-                            dim_line_v = Line.CreateBound(p1, p2)
-                            try:
-                                d = doc.Create.NewDimension(active_view, dim_line_v, ref_arr_v, sel_dim_type)
-                                created_dims.append(d)
-                            except Exception:
-                                pass
+                            if p1.DistanceTo(p2) > 0.05:
+                                dim_line_v = Line.CreateBound(p1, p2)
+                                try:
+                                    d = doc.Create.NewDimension(active_view, dim_line_v, ref_arr_v, sel_dim_type)
+                                    if d:
+                                        created_dims.append(d)
+                                except Exception:
+                                    pass
 
                 # 2. Grout Tubes
                 elif "grout tube" in fname_lower:
@@ -2105,32 +2318,31 @@ class AutoDimLiveHandler(IExternalEventHandler):
                             tubes.append((inst, h_val))
                     tubes.sort(key=lambda item: item[1])
 
-                    ref_arr = ReferenceArray()
-                    ref_arr.Append(left_ref)
-                    has_tube_ref = False
+                    mid_pairs = []
                     for inst, h in tubes:
                         refs = inst.GetReferences(FamilyInstanceReferenceType.CenterFrontBack)
                         if not refs:
                             refs = inst.GetReferences(FamilyInstanceReferenceType.CenterLeftRight)
                         if refs and len(refs) > 0:
-                            ref_arr.Append(refs[0])
-                            has_tube_ref = True
-                    ref_arr.Append(right_ref)
+                            mid_pairs.append((refs[0], h))
 
-                    if has_tube_ref:
+                    ref_arr = build_deduped_ref_array(left_ref, min_h, mid_pairs, right_ref, max_h)
+
+                    if ref_arr.Size >= 3:
                         v_pos = min_v - bottom_offset_mm * MM_TO_FEET
                         p1 = origin_proj + view_right * (min_h - 1.0) + view_up * (v_pos - origin_proj.DotProduct(view_up))
                         p2 = origin_proj + view_right * (max_h + 1.0) + view_up * (v_pos - origin_proj.DotProduct(view_up))
-                        dim_line = Line.CreateBound(p1, p2)
-                        try:
-                            d = doc.Create.NewDimension(active_view, dim_line, ref_arr, sel_dim_type)
-                            if d and d.References.Size > 2:
-                                created_dims.append(d)
-                                bottom_offset_mm += layer_spacing_mm
-                            elif d:
-                                doc.Delete(d.Id)
-                        except Exception:
-                            pass
+                        if p1.DistanceTo(p2) > 0.05:
+                            dim_line = Line.CreateBound(p1, p2)
+                            try:
+                                d = doc.Create.NewDimension(active_view, dim_line, ref_arr, sel_dim_type)
+                                if d and d.References.Size > 2:
+                                    created_dims.append(d)
+                                    bottom_offset_mm += layer_spacing_mm
+                                elif d:
+                                    doc.Delete(d.Id)
+                            except Exception:
+                                pass
                     
                     # --- DIM CHIỀU CAO GROUT TUBE (Layer 2 Left) ---
                     if tubes:
@@ -2150,12 +2362,14 @@ class AutoDimLiveHandler(IExternalEventHandler):
                             h_pos = min_h - (win.left_offset + 1 * layer_spacing_mm) * MM_TO_FEET
                             p1 = origin_proj + view_right * (h_pos - origin_proj.DotProduct(view_right)) + view_up * (min_v - 1.0)
                             p2 = origin_proj + view_right * (h_pos - origin_proj.DotProduct(view_right)) + view_up * (max_v + 1.0)
-                            dim_line_v = Line.CreateBound(p1, p2)
-                            try:
-                                d = doc.Create.NewDimension(active_view, dim_line_v, ref_arr_v, sel_dim_type)
-                                created_dims.append(d)
-                            except Exception:
-                                pass
+                            if p1.DistanceTo(p2) > 0.05:
+                                dim_line_v = Line.CreateBound(p1, p2)
+                                try:
+                                    d = doc.Create.NewDimension(active_view, dim_line_v, ref_arr_v, sel_dim_type)
+                                    if d:
+                                        created_dims.append(d)
+                                except Exception:
+                                    pass
 
                 # 3. Ferrule with Bracing
                 elif "ferrule" in fname_lower and "bracing" in fname_lower:
@@ -2168,29 +2382,33 @@ class AutoDimLiveHandler(IExternalEventHandler):
                             ferrules.append((inst, h_val, v_val))
                     ferrules.sort(key=lambda item: item[1])
 
-                    # A. Horizontal dim across ferrules
-                    ref_arr_h = ReferenceArray()
-                    ref_arr_h.Append(left_ref)
-                    avg_v = sum([item[2] for item in ferrules]) / float(len(ferrules))
-                    for inst, h, v in ferrules:
-                        refs = inst.GetReferences(FamilyInstanceReferenceType.CenterFrontBack)
-                        if refs and len(refs) > 0:
-                            ref_arr_h.Append(refs[0])
-                    ref_arr_h.Append(right_ref)
-
-                    if ref_arr_h.Size >= 2:
-                        dim_v = avg_v - 350.0 * MM_TO_FEET
-                        p1 = origin_proj + view_right * (min_h - 1.0) + view_up * (dim_v - origin_proj.DotProduct(view_up))
-                        p2 = origin_proj + view_right * (max_h + 1.0) + view_up * (dim_v - origin_proj.DotProduct(view_up))
-                        dim_line_h = Line.CreateBound(p1, p2)
-                        try:
-                            d = doc.Create.NewDimension(active_view, dim_line_h, ref_arr_h, sel_dim_type)
-                            created_dims.append(d)
-                        except Exception:
-                            pass
-
-                    # B. Vertical height dim from bottom of wall to ferrule (Layer 4 Left)
                     if ferrules:
+                        # A. Horizontal dim across ferrules (deduped by horizontal coordinate)
+                        avg_v = sum([item[2] for item in ferrules]) / float(len(ferrules))
+                        mid_pairs = []
+                        for inst, h, v in ferrules:
+                            refs = inst.GetReferences(FamilyInstanceReferenceType.CenterFrontBack)
+                            if not refs:
+                                refs = inst.GetReferences(FamilyInstanceReferenceType.CenterLeftRight)
+                            if refs and len(refs) > 0:
+                                mid_pairs.append((refs[0], h))
+
+                        ref_arr_h = build_deduped_ref_array(left_ref, min_h, mid_pairs, right_ref, max_h)
+
+                        if ref_arr_h.Size >= 3:
+                            dim_v = avg_v - 350.0 * MM_TO_FEET
+                            p1 = origin_proj + view_right * (min_h - 1.0) + view_up * (dim_v - origin_proj.DotProduct(view_up))
+                            p2 = origin_proj + view_right * (max_h + 1.0) + view_up * (dim_v - origin_proj.DotProduct(view_up))
+                            if p1.DistanceTo(p2) > 0.05:
+                                dim_line_h = Line.CreateBound(p1, p2)
+                                try:
+                                    d = doc.Create.NewDimension(active_view, dim_line_h, ref_arr_h, sel_dim_type)
+                                    if d:
+                                        created_dims.append(d)
+                                except Exception:
+                                    pass
+
+                        # B. Vertical height dim from bottom of wall to ferrule (Layer 4 Left)
                         first_inst = ferrules[0][0]
                         fe_refs = first_inst.GetReferences(FamilyInstanceReferenceType.CenterLeftRight)
                         if not fe_refs:
@@ -2203,12 +2421,14 @@ class AutoDimLiveHandler(IExternalEventHandler):
                             h_pos = min_h - (win.left_offset + 3 * layer_spacing_mm) * MM_TO_FEET
                             p1 = origin_proj + view_right * (h_pos - origin_proj.DotProduct(view_right)) + view_up * (min_v - 1.0)
                             p2 = origin_proj + view_right * (h_pos - origin_proj.DotProduct(view_right)) + view_up * (avg_v + 1.0)
-                            dim_line_v = Line.CreateBound(p1, p2)
-                            try:
-                                d = doc.Create.NewDimension(active_view, dim_line_v, ref_arr_v, sel_dim_type)
-                                created_dims.append(d)
-                            except Exception:
-                                pass
+                            if p1.DistanceTo(p2) > 0.05:
+                                dim_line_v = Line.CreateBound(p1, p2)
+                                try:
+                                    d = doc.Create.NewDimension(active_view, dim_line_v, ref_arr_v, sel_dim_type)
+                                    if d:
+                                        created_dims.append(d)
+                                except Exception:
+                                    pass
 
                 # 4. Standard Ferrule (without bracing)
                 elif "ferrule" in fname_lower:
@@ -2225,16 +2445,12 @@ class AutoDimLiveHandler(IExternalEventHandler):
                         # Calculate average vertical position of ferrules for placing the dimension line
                         avg_v = sum([item[2] for item in ferrules]) / float(len(ferrules))
                         
-                        # --- HORIZONTAL DIMENSION ---
+                        # --- HORIZONTAL DIMENSION (deduped by horizontal coordinate) ---
                         dim_v = avg_v + (600.0 * MM_TO_FEET)
                         p1 = origin_proj + view_right * (min_h - 1.0) + view_up * (dim_v - origin_proj.DotProduct(view_up))
                         p2 = origin_proj + view_right * (max_h + 1.0) + view_up * (dim_v - origin_proj.DotProduct(view_up))
-                        dim_line_h = Line.CreateBound(p1, p2)
 
-                        ref_arr_h = ReferenceArray()
-                        ref_arr_h.Append(left_ref)
-                        has_ref = False
-                        
+                        mid_pairs = []
                         for i, (inst, h, v) in enumerate(ferrules):
                             # Smart Geometric Reference extraction
                             ref = get_vertical_reference(inst, active_view)
@@ -2246,19 +2462,20 @@ class AutoDimLiveHandler(IExternalEventHandler):
                                     refs = inst.GetReferences(FamilyInstanceReferenceType.CenterFrontBack)
                                     if refs: ref = refs[0]
                             if ref:
-                                ref_arr_h.Append(ref)
-                                has_ref = True
+                                mid_pairs.append((ref, h))
                                 
-                        ref_arr_h.Append(right_ref)
+                        ref_arr_h = build_deduped_ref_array(left_ref, min_h, mid_pairs, right_ref, max_h)
 
-                        if has_ref and ref_arr_h.Size >= 3:
+                        if ref_arr_h.Size >= 3 and p1.DistanceTo(p2) > 0.05:
+                            dim_line_h = Line.CreateBound(p1, p2)
                             try:
                                 d = doc.Create.NewDimension(active_view, dim_line_h, ref_arr_h, sel_dim_type)
-                                created_dims.append(d)
+                                if d:
+                                    created_dims.append(d)
                             except Exception:
                                 pass
 
-                # 4. Lifters (Top Lifters and Side Lifters)
+                # 5. Lifters (Top Lifters and Side Lifters)
                 elif "lifter" in fname_lower:
                     top_lifters = []
                     side_lifters = []
@@ -2274,29 +2491,28 @@ class AutoDimLiveHandler(IExternalEventHandler):
                             else:
                                 side_lifters.append((inst, h_val, v_val))
 
-                    # Top Lifters Horizontal Dim (GIỮ NGUYÊN 100% CODE)
+                    # Top Lifters Horizontal Dim (deduped by horizontal coordinate)
                     if top_lifters:
                         top_lifters.sort(key=lambda item: item[1])
-                        ref_arr_tl = ReferenceArray()
-                        ref_arr_tl.Append(left_ref)
-                        has_tl_ref = False
+                        mid_pairs_tl = []
                         for inst, h in top_lifters:
                             refs = inst.GetReferences(FamilyInstanceReferenceType.CenterFrontBack)
                             if not refs:
                                 refs = inst.GetReferences(FamilyInstanceReferenceType.CenterLeftRight)
                             if refs and len(refs) > 0:
-                                ref_arr_tl.Append(refs[0])
-                                has_tl_ref = True
-                        ref_arr_tl.Append(right_ref)
+                                mid_pairs_tl.append((refs[0], h))
 
-                        if has_tl_ref:
+                        ref_arr_tl = build_deduped_ref_array(left_ref, min_h, mid_pairs_tl, right_ref, max_h)
+
+                        if ref_arr_tl.Size >= 3:
                             v_pos = max_v + (win.top_offset + layer_spacing_mm) * MM_TO_FEET
                             p1 = origin_proj + view_right * (min_h - 1.0) + view_up * (v_pos - origin_proj.DotProduct(view_up))
                             p2 = origin_proj + view_right * (max_h + 1.0) + view_up * (v_pos - origin_proj.DotProduct(view_up))
-                            dim_line = Line.CreateBound(p1, p2)
-                            d = safe_create_dim(doc, active_view, dim_line, ref_arr_tl, sel_dim_type, is_overall=False)
-                            if d:
-                                created_dims.append(d)
+                            if p1.DistanceTo(p2) > 0.05:
+                                dim_line = Line.CreateBound(p1, p2)
+                                d = safe_create_dim(doc, active_view, dim_line, ref_arr_tl, sel_dim_type, is_overall=False)
+                                if d:
+                                    created_dims.append(d)
 
                     # Side Lifters Vertical Dim (Support Left Layer 3, Right Layer 2, or Both!)
                     if side_lifters:
@@ -2307,54 +2523,52 @@ class AutoDimLiveHandler(IExternalEventHandler):
                         # 1. Left Side Lifters: Layer 3 on the Left (offset index 2)
                         if left_sl:
                             left_sl.sort(key=lambda item: item[2])
-                            ref_arr_sl = ReferenceArray()
-                            ref_arr_sl.Append(bottom_ref)
-                            has_sl_ref = False
+                            mid_pairs_sl = []
                             for inst, h, v in left_sl:
                                 sl_ref = get_side_lifter_reference(inst, active_view)
                                 if sl_ref:
-                                    ref_arr_sl.Append(sl_ref)
-                                    has_sl_ref = True
-                            ref_arr_sl.Append(top_ref)
+                                    mid_pairs_sl.append((sl_ref, v))
 
-                            if has_sl_ref and ref_arr_sl.Size >= 3:
+                            ref_arr_sl = build_deduped_ref_array(bottom_ref, min_v, mid_pairs_sl, top_ref, max_v)
+
+                            if ref_arr_sl.Size >= 3:
                                 h_pos_sl = min_h - (win.left_offset + 2 * layer_spacing_mm) * MM_TO_FEET
                                 p1 = origin_proj + view_right * (h_pos_sl - origin_proj.DotProduct(view_right)) + view_up * (min_v - 1.0)
                                 p2 = origin_proj + view_right * (h_pos_sl - origin_proj.DotProduct(view_right)) + view_up * (max_v + 1.0)
-                                dim_line = Line.CreateBound(p1, p2)
-                                try:
-                                    d = doc.Create.NewDimension(active_view, dim_line, ref_arr_sl, sel_dim_type)
-                                    if d:
-                                        created_dims.append(d)
-                                except Exception:
-                                    pass
+                                if p1.DistanceTo(p2) > 0.05:
+                                    dim_line = Line.CreateBound(p1, p2)
+                                    try:
+                                        d = doc.Create.NewDimension(active_view, dim_line, ref_arr_sl, sel_dim_type)
+                                        if d:
+                                            created_dims.append(d)
+                                    except Exception:
+                                        pass
 
                         # 2. Right Side Lifters: Layer 2 on the Right (offset index 1)
                         if right_sl:
                             right_sl.sort(key=lambda item: item[2])
-                            ref_arr_sr = ReferenceArray()
-                            ref_arr_sr.Append(bottom_ref)
-                            has_sr_ref = False
+                            mid_pairs_sr = []
                             for inst, h, v in right_sl:
                                 sl_ref = get_side_lifter_reference(inst, active_view)
                                 if sl_ref:
-                                    ref_arr_sr.Append(sl_ref)
-                                    has_sr_ref = True
-                            ref_arr_sr.Append(top_ref)
+                                    mid_pairs_sr.append((sl_ref, v))
 
-                            if has_sr_ref and ref_arr_sr.Size >= 3:
+                            ref_arr_sr = build_deduped_ref_array(bottom_ref, min_v, mid_pairs_sr, top_ref, max_v)
+
+                            if ref_arr_sr.Size >= 3:
                                 h_pos_sr = max_h + (win.left_offset + 1 * layer_spacing_mm) * MM_TO_FEET
                                 p1 = origin_proj + view_right * (h_pos_sr - origin_proj.DotProduct(view_right)) + view_up * (min_v - 1.0)
                                 p2 = origin_proj + view_right * (h_pos_sr - origin_proj.DotProduct(view_right)) + view_up * (max_v + 1.0)
-                                dim_line = Line.CreateBound(p1, p2)
-                                try:
-                                    d = doc.Create.NewDimension(active_view, dim_line, ref_arr_sr, sel_dim_type)
-                                    if d:
-                                        created_dims.append(d)
-                                except Exception:
-                                    pass
+                                if p1.DistanceTo(p2) > 0.05:
+                                    dim_line = Line.CreateBound(p1, p2)
+                                    try:
+                                        d = doc.Create.NewDimension(active_view, dim_line, ref_arr_sr, sel_dim_type)
+                                        if d:
+                                            created_dims.append(d)
+                                    except Exception:
+                                        pass
 
-                # 5. Cast In Plate (Continuous Vertical Chain + Single Middle Horizontal Dim)
+                # 6. Cast In Plate (Continuous Vertical Chain + Single Middle Horizontal Dim)
                 elif "cast in plate" in fname_lower or "plate" in fname_lower:
                     plates_data = []
                     for inst in instances:
@@ -2376,12 +2590,15 @@ class AutoDimLiveHandler(IExternalEventHandler):
                             ref_arr_v_l = ReferenceArray()
                             ref_arr_v_l.Append(top_ref)
                             has_plate_refs_l = False
+                            last_v_coord = max_v
 
                             for inst, p_info in left_plates:
                                 if p_info['top_ref'] and p_info['bot_ref']:
-                                    ref_arr_v_l.Append(p_info['top_ref'])
-                                    ref_arr_v_l.Append(p_info['bot_ref'])
-                                    has_plate_refs_l = True
+                                    if abs(p_info['v_max'] - last_v_coord) > 0.005:
+                                        ref_arr_v_l.Append(p_info['top_ref'])
+                                        ref_arr_v_l.Append(p_info['bot_ref'])
+                                        last_v_coord = p_info['v_min']
+                                        has_plate_refs_l = True
 
                             ref_arr_v_l.Append(bottom_ref)
 
@@ -2389,13 +2606,14 @@ class AutoDimLiveHandler(IExternalEventHandler):
                                 h_pos_v = min_h - win.left_offset * MM_TO_FEET  # Layer 1 Left
                                 p1_v = origin_proj + view_right * (h_pos_v - origin_proj.DotProduct(view_right)) + view_up * (min_v - 1.0)
                                 p2_v = origin_proj + view_right * (h_pos_v - origin_proj.DotProduct(view_right)) + view_up * (max_v + 1.0)
-                                dim_line_v = Line.CreateBound(p1_v, p2_v)
-                                try:
-                                    d = doc.Create.NewDimension(active_view, dim_line_v, ref_arr_v_l, sel_dim_type)
-                                    if d:
-                                        created_dims.append(d)
-                                except Exception:
-                                    pass
+                                if p1_v.DistanceTo(p2_v) > 0.05:
+                                    dim_line_v = Line.CreateBound(p1_v, p2_v)
+                                    try:
+                                        d = doc.Create.NewDimension(active_view, dim_line_v, ref_arr_v_l, sel_dim_type)
+                                        if d:
+                                            created_dims.append(d)
+                                    except Exception:
+                                        pass
 
                             # --- B1. HORIZONTAL DIMENSION FOR TOP-LEFT PLATE (Cụm trên) ---
                             top_l_inst, top_l_info = left_plates[0]
@@ -2408,13 +2626,14 @@ class AutoDimLiveHandler(IExternalEventHandler):
                                 v_line_h = top_l_info['v_mid']
                                 p1_h = origin_proj + view_right * (min_h - 1.0) + view_up * (v_line_h - origin_proj.DotProduct(view_up))
                                 p2_h = origin_proj + view_right * (max_h + 1.0) + view_up * (v_line_h - origin_proj.DotProduct(view_up))
-                                dim_line_h = Line.CreateBound(p1_h, p2_h)
-                                try:
-                                    d = doc.Create.NewDimension(active_view, dim_line_h, ref_arr_h_l, sel_dim_type)
-                                    if d:
-                                        created_dims.append(d)
-                                except Exception:
-                                    pass
+                                if p1_h.DistanceTo(p2_h) > 0.05:
+                                    dim_line_h = Line.CreateBound(p1_h, p2_h)
+                                    try:
+                                        d = doc.Create.NewDimension(active_view, dim_line_h, ref_arr_h_l, sel_dim_type)
+                                        if d:
+                                            created_dims.append(d)
+                                    except Exception:
+                                        pass
 
                         # ==================== RIGHT PLATES ====================
                         if right_plates:
@@ -2425,12 +2644,15 @@ class AutoDimLiveHandler(IExternalEventHandler):
                             ref_arr_v_r = ReferenceArray()
                             ref_arr_v_r.Append(top_ref)
                             has_plate_refs_r = False
+                            last_v_coord = max_v
 
                             for inst, p_info in right_plates:
                                 if p_info['top_ref'] and p_info['bot_ref']:
-                                    ref_arr_v_r.Append(p_info['top_ref'])
-                                    ref_arr_v_r.Append(p_info['bot_ref'])
-                                    has_plate_refs_r = True
+                                    if abs(p_info['v_max'] - last_v_coord) > 0.005:
+                                        ref_arr_v_r.Append(p_info['top_ref'])
+                                        ref_arr_v_r.Append(p_info['bot_ref'])
+                                        last_v_coord = p_info['v_min']
+                                        has_plate_refs_r = True
 
                             ref_arr_v_r.Append(bottom_ref)
 
@@ -2438,13 +2660,14 @@ class AutoDimLiveHandler(IExternalEventHandler):
                                 h_pos_v = max_h + win.left_offset * MM_TO_FEET  # Layer 1 Right
                                 p1_v = origin_proj + view_right * (h_pos_v - origin_proj.DotProduct(view_right)) + view_up * (min_v - 1.0)
                                 p2_v = origin_proj + view_right * (h_pos_v - origin_proj.DotProduct(view_right)) + view_up * (max_v + 1.0)
-                                dim_line_v = Line.CreateBound(p1_v, p2_v)
-                                try:
-                                    d = doc.Create.NewDimension(active_view, dim_line_v, ref_arr_v_r, sel_dim_type)
-                                    if d:
-                                        created_dims.append(d)
-                                except Exception:
-                                    pass
+                                if p1_v.DistanceTo(p2_v) > 0.05:
+                                    dim_line_v = Line.CreateBound(p1_v, p2_v)
+                                    try:
+                                        d = doc.Create.NewDimension(active_view, dim_line_v, ref_arr_v_r, sel_dim_type)
+                                        if d:
+                                            created_dims.append(d)
+                                    except Exception:
+                                        pass
 
                             # --- B2. HORIZONTAL DIMENSION FOR TOP-RIGHT PLATE (Cụm trên) ---
                             top_r_inst, top_r_info = right_plates[0]
@@ -2457,15 +2680,16 @@ class AutoDimLiveHandler(IExternalEventHandler):
                                 v_line_h = top_r_info['v_mid']
                                 p1_h = origin_proj + view_right * (min_h - 1.0) + view_up * (v_line_h - origin_proj.DotProduct(view_up))
                                 p2_h = origin_proj + view_right * (max_h + 1.0) + view_up * (v_line_h - origin_proj.DotProduct(view_up))
-                                dim_line_h = Line.CreateBound(p1_h, p2_h)
-                                try:
-                                    d = doc.Create.NewDimension(active_view, dim_line_h, ref_arr_h_r, sel_dim_type)
-                                    if d:
-                                        created_dims.append(d)
-                                except Exception:
-                                    pass
+                                if p1_h.DistanceTo(p2_h) > 0.05:
+                                    dim_line_h = Line.CreateBound(p1_h, p2_h)
+                                    try:
+                                        d = doc.Create.NewDimension(active_view, dim_line_h, ref_arr_h_r, sel_dim_type)
+                                        if d:
+                                            created_dims.append(d)
+                                    except Exception:
+                                        pass
 
-                # 6. Generic Family Fallback
+                # 7. Generic Family Fallback
                 else:
                     gen_items = []
                     for inst in instances:
@@ -2475,27 +2699,26 @@ class AutoDimLiveHandler(IExternalEventHandler):
                             gen_items.append((inst, h_val))
                     gen_items.sort(key=lambda item: item[1])
 
-                    ref_arr_gen = ReferenceArray()
-                    ref_arr_gen.Append(left_ref)
-                    has_gen_ref = False
+                    mid_pairs_gen = []
                     for inst, h in gen_items:
                         refs = inst.GetReferences(FamilyInstanceReferenceType.CenterFrontBack)
                         if not refs:
                             refs = inst.GetReferences(FamilyInstanceReferenceType.CenterLeftRight)
                         if refs and len(refs) > 0:
-                            ref_arr_gen.Append(refs[0])
-                            has_gen_ref = True
-                    ref_arr_gen.Append(right_ref)
+                            mid_pairs_gen.append((refs[0], h))
 
-                    if has_gen_ref:
+                    ref_arr_gen = build_deduped_ref_array(left_ref, min_h, mid_pairs_gen, right_ref, max_h)
+
+                    if ref_arr_gen.Size >= 3:
                         v_pos = max_v + top_offset_mm * MM_TO_FEET
                         p1 = origin_proj + view_right * (min_h - 1.0) + view_up * (v_pos - origin_proj.DotProduct(view_up))
                         p2 = origin_proj + view_right * (max_h + 1.0) + view_up * (v_pos - origin_proj.DotProduct(view_up))
-                        dim_line = Line.CreateBound(p1, p2)
-                        d = safe_create_dim(doc, active_view, dim_line, ref_arr_gen, sel_dim_type, is_overall=False)
-                        if d:
-                            created_dims.append(d)
-                            top_offset_mm += layer_spacing_mm
+                        if p1.DistanceTo(p2) > 0.05:
+                            dim_line = Line.CreateBound(p1, p2)
+                            d = safe_create_dim(doc, active_view, dim_line, ref_arr_gen, sel_dim_type, is_overall=False)
+                            if d:
+                                created_dims.append(d)
+                                top_offset_mm += layer_spacing_mm
 
             # Overall Wall Dimensions (Width & Height)
             if win.include_overall:
@@ -2506,12 +2729,14 @@ class AutoDimLiveHandler(IExternalEventHandler):
                 v_pos = max_v + (win.top_offset + 2 * layer_spacing_mm) * MM_TO_FEET
                 p1 = origin_proj + view_right * (min_h - 1.0) + view_up * (v_pos - origin_proj.DotProduct(view_up))
                 p2 = origin_proj + view_right * (max_h + 1.0) + view_up * (v_pos - origin_proj.DotProduct(view_up))
-                line_ow = Line.CreateBound(p1, p2)
-                try:
-                    d = doc.Create.NewDimension(active_view, line_ow, ref_arr_ow, overall_dim_type)
-                    created_dims.append(d)
-                except Exception:
-                    pass
+                if p1.DistanceTo(p2) > 0.05:
+                    line_ow = Line.CreateBound(p1, p2)
+                    try:
+                        d = doc.Create.NewDimension(active_view, line_ow, ref_arr_ow, overall_dim_type)
+                        if d:
+                            created_dims.append(d)
+                    except Exception:
+                        pass
 
                 # Overall Height (Layer 5 Left)
                 ref_arr_oh = ReferenceArray()
@@ -2520,12 +2745,14 @@ class AutoDimLiveHandler(IExternalEventHandler):
                 h_pos = min_h - (win.left_offset + 4 * layer_spacing_mm) * MM_TO_FEET
                 p1 = origin_proj + view_right * (h_pos - origin_proj.DotProduct(view_right)) + view_up * (min_v - 1.0)
                 p2 = origin_proj + view_right * (h_pos - origin_proj.DotProduct(view_right)) + view_up * (max_v + 1.0)
-                line_oh = Line.CreateBound(p1, p2)
-                try:
-                    d = doc.Create.NewDimension(active_view, line_oh, ref_arr_oh, overall_dim_type)
-                    created_dims.append(d)
-                except Exception:
-                    pass
+                if p1.DistanceTo(p2) > 0.05:
+                    line_oh = Line.CreateBound(p1, p2)
+                    try:
+                        d = doc.Create.NewDimension(active_view, line_oh, ref_arr_oh, overall_dim_type)
+                        if d:
+                            created_dims.append(d)
+                    except Exception:
+                        pass
 
             # Spot Elevations (Layer 6 Left)
             if win.spot_elev_top or win.spot_elev_bottom:
@@ -2537,7 +2764,7 @@ class AutoDimLiveHandler(IExternalEventHandler):
                 spot_end_h = spot_bend_h - leader_ext_ft
                 
                 # Top Spot
-                if win.spot_elev_top and win.selected_spot_type_top:
+                if win.spot_elev_top and spot_type_top:
                     try:
                         pt_top = origin_proj + view_right * (min_h - origin_proj.DotProduct(view_right)) + view_up * (max_v - origin_proj.DotProduct(view_up))
                         bend_top = origin_proj + view_right * (spot_bend_h - origin_proj.DotProduct(view_right)) + view_up * (max_v - origin_proj.DotProduct(view_up))
@@ -2545,12 +2772,12 @@ class AutoDimLiveHandler(IExternalEventHandler):
                         
                         s1 = doc.Create.NewSpotElevation(active_view, top_ref, pt_top, bend_top, end_top, pt_top, True)
                         if s1:
-                            s1.ChangeTypeId(win.selected_spot_type_top.Id)
+                            s1.ChangeTypeId(spot_type_top.Id)
                     except Exception:
                         pass
                     
                 # Bottom Spot
-                if win.spot_elev_bottom and win.selected_spot_type_bottom:
+                if win.spot_elev_bottom and spot_type_bottom:
                     try:
                         pt_bot = origin_proj + view_right * (min_h - origin_proj.DotProduct(view_right)) + view_up * (min_v - origin_proj.DotProduct(view_up))
                         bend_bot = origin_proj + view_right * (spot_bend_h - origin_proj.DotProduct(view_right)) + view_up * (min_v - origin_proj.DotProduct(view_up))
@@ -2558,100 +2785,133 @@ class AutoDimLiveHandler(IExternalEventHandler):
                         
                         s2 = doc.Create.NewSpotElevation(active_view, bottom_ref, pt_bot, bend_bot, end_bot, pt_bot, True)
                         if s2:
-                            s2.ChangeTypeId(win.selected_spot_type_bottom.Id)
+                            s2.ChangeTypeId(spot_type_bottom.Id)
                     except Exception:
                         pass
 
             # Diagonal Dimension (Bottom-Left to Top-Right)
+            # Tier 1: Native 3D Wall Corner Vertex References (Lesson 24)
+            # Tier 2: Fallback to safe DetailCurve endpoints (0.02 ft) if wall has openings/chamfers at corners
             if getattr(win, 'include_diagonal', False):
                 try:
                     pt_bl = origin_proj + view_right * (min_h - origin_proj.DotProduct(view_right)) + view_up * (min_v - origin_proj.DotProduct(view_up))
                     pt_tr = origin_proj + view_right * (max_h - origin_proj.DotProduct(view_right)) + view_up * (max_v - origin_proj.DotProduct(view_up))
                     
-                    if pt_bl.DistanceTo(pt_tr) > 0.01:
-                        # Dimension line geometry
+                    if pt_bl.DistanceTo(pt_tr) > 0.05:
                         line_diag = Line.CreateBound(pt_bl, pt_tr)
-                        
-                        # Microscopic Detail Lines on the view plane
-                        tiny_offset = view_right * 0.003
-                        line1 = Line.CreateBound(pt_bl, pt_bl + tiny_offset)
-                        line2 = Line.CreateBound(pt_tr, pt_tr + tiny_offset)
-                        
-                        dt1 = doc.Create.NewDetailCurve(active_view, line1)
-                        dt2 = doc.Create.NewDetailCurve(active_view, line2)
-                        
-                        # Try to set <Invisible lines> style if available
-                        try:
-                            lines_cat = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Lines)
-                            if lines_cat:
-                                for subcat in lines_cat.SubCategories:
-                                    if subcat.Name in ["<Invisible lines>", "<Đường nét ẩn>"]:
-                                        inv_style = subcat.GetGraphicsStyle(GraphicsStyleType.Projection)
-                                        if inv_style:
-                                            dt1.LineStyle = inv_style
-                                            dt2.LineStyle = inv_style
-                                        break
-                        except Exception:
-                            pass
-                            
-                        ref1 = dt1.GeometryCurve.GetEndPointReference(0)
-                        ref2 = dt2.GeometryCurve.GetEndPointReference(0)
-                        
-                        ref_arr_diag = ReferenceArray()
-                        ref_arr_diag.Append(ref1)
-                        ref_arr_diag.Append(ref2)
-                        
                         diag_dim_type = sel_dim_type or overall_dim_type
-                        if diag_dim_type:
-                            d_diag = doc.Create.NewDimension(active_view, line_diag, ref_arr_diag, diag_dim_type)
-                        else:
-                            d_diag = doc.Create.NewDimension(active_view, line_diag, ref_arr_diag)
+                        d_diag = None
+
+                        ref_bl = resolve_wall_corner_endpoint_ref(target_wall, active_view, min_h, min_v)
+                        ref_tr = resolve_wall_corner_endpoint_ref(target_wall, active_view, max_h, max_v)
+                        if ref_bl is not None and ref_tr is not None:
+                            try:
+                                ref_arr_diag = ReferenceArray()
+                                ref_arr_diag.Append(ref_bl)
+                                ref_arr_diag.Append(ref_tr)
+                                if diag_dim_type:
+                                    d_diag = doc.Create.NewDimension(active_view, line_diag, ref_arr_diag, diag_dim_type)
+                                else:
+                                    d_diag = doc.Create.NewDimension(active_view, line_diag, ref_arr_diag)
+                            except Exception:
+                                d_diag = None
+
+                        # Tier 2 Fallback: Safe DetailCurve endpoints (0.02 ft > ShortCurveTolerance)
+                        if d_diag is None:
+                            safe_offset = view_right * 0.02
+                            line1 = Line.CreateBound(pt_bl, pt_bl + safe_offset)
+                            line2 = Line.CreateBound(pt_tr, pt_tr - safe_offset)
+                            
+                            dt1 = doc.Create.NewDetailCurve(active_view, line1)
+                            dt2 = doc.Create.NewDetailCurve(active_view, line2)
+                            
+                            try:
+                                lines_cat = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Lines)
+                                if lines_cat:
+                                    for subcat in lines_cat.SubCategories:
+                                        if subcat.Name in [u"<Invisible lines>", u"<Đường nét ẩn>"]:
+                                            inv_style = subcat.GetGraphicsStyle(GraphicsStyleType.Projection)
+                                            if inv_style:
+                                                dt1.LineStyle = inv_style
+                                                dt2.LineStyle = inv_style
+                                            break
+                            except Exception:
+                                pass
+                                
+                            ref1 = dt1.GeometryCurve.GetEndPointReference(0)
+                            ref2 = dt2.GeometryCurve.GetEndPointReference(0)
+                            
+                            ref_arr_diag = ReferenceArray()
+                            ref_arr_diag.Append(ref1)
+                            ref_arr_diag.Append(ref2)
+                            
+                            if diag_dim_type:
+                                d_diag = doc.Create.NewDimension(active_view, line_diag, ref_arr_diag, diag_dim_type)
+                            else:
+                                d_diag = doc.Create.NewDimension(active_view, line_diag, ref_arr_diag)
                             
                         if d_diag:
                             created_dims.append(d_diag)
                 except Exception:
                     pass
 
+            doc.Regenerate()
+            t.Commit()
+        except Exception as tx_err:
+            if t.HasStarted() and not t.HasEnded():
+                t.RollBack()
+            raise tx_err
+
+        try:
+            uidoc.RefreshActiveView()
+        except Exception:
+            pass
+
         if created_dims:
             self.update_status("SUCCESS: {} dims created.".format(len(created_dims)), 'Green')
         else:
             self.update_status("No dimensions created. Check view/selection.", 'OrangeRed')
 
-
-
-
     def GetName(self):
         return "AutoDimLiveHandler"
 
-try:
-    ext_handler
-except NameError:
-    ext_handler = AutoDimLiveHandler()
-    ext_event = ExternalEvent.Create(ext_handler)
+
+_active_win = None
+
 
 def main():
+    global _active_win
     try:
         doc = revit.doc
+        uidoc = revit.uidoc
         config = script.get_config()
         
-        # Collect Linear Dimension Types
+        # Close any previously open modeless window so we don't leak ExternalEvents
+        try:
+            if _active_win is not None:
+                _active_win.Close()
+        except Exception:
+            pass
+        _active_win = None
+
+        # Collect Linear Dimension Types (store integer ElementIds, not live C++ Element refs)
         dt_collector = FilteredElementCollector(doc).OfClass(DimensionType).ToElements()
-        dim_types = []
-        overall_dim_type = None
+        dim_type_ids = []
+        overall_dim_type_id = None
 
         for dt in dt_collector:
             if dt.StyleType == DimensionStyleType.Linear:
                 p = dt.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
                 dt_name = p.AsString() if p else getattr(dt, 'Name', 'Linear Dim')
                 if dt_name:
-                    dim_types.append((dt_name, dt))
+                    dim_type_ids.append((dt_name, dt.Id.IntegerValue))
                     if "4.0 ARIAL NARROW" in dt_name:
-                        overall_dim_type = dt
+                        overall_dim_type_id = dt.Id.IntegerValue
 
-        dim_types.sort(key=lambda item: item[0])
+        dim_type_ids.sort(key=lambda item: item[0])
 
-        # Collect Spot Elevation Types
-        spot_types = []
+        # Collect Spot Elevation Types (store integer ElementIds)
+        spot_type_ids = []
         try:
             from Autodesk.Revit.DB import SpotDimensionType
             spot_collector = FilteredElementCollector(doc).OfClass(SpotDimensionType).ToElements()
@@ -2661,7 +2921,7 @@ def main():
                     p = st.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
                     if p: st_name = p.AsString()
                 if st_name:
-                    spot_types.append((st_name, st))
+                    spot_type_ids.append((st_name, st.Id.IntegerValue))
         except Exception:
             pass
 
@@ -2672,26 +2932,34 @@ def main():
                     if not dt_name:
                         p = dt.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
                         if p: dt_name = p.AsString()
-                    if dt_name and not any(n == dt_name for n, _ in spot_types):
-                        spot_types.append((dt_name, dt))
+                    if dt_name and not any(n == dt_name for n, _ in spot_type_ids):
+                        spot_type_ids.append((dt_name, dt.Id.IntegerValue))
         except Exception:
             pass
 
-        spot_types.sort(key=lambda item: item[0])
+        spot_type_ids.sort(key=lambda item: item[0])
+
+        # Create fresh ExternalEvent and Handler bound to this modeless window
+        ext_handler = AutoDimLiveHandler()
+        ext_event = ExternalEvent.Create(ext_handler)
 
         xaml_path = os.path.join(os.path.dirname(__file__), "ui.xaml")
-        # Provide empty family items initially
-        import System
-        win = AutoDimAssemblyWindow(xaml_path, "None", "None", [], dim_types, spot_types, config)
+        win = AutoDimAssemblyWindow(
+            xaml_path, "None", "None", [],
+            dim_type_ids, spot_type_ids, config,
+            ext_handler=ext_handler, ext_event=ext_event
+        )
         ext_handler.ui = win
-        ext_handler.dim_types = dim_types
-        ext_handler.overall_dim_type = overall_dim_type
+        ext_handler.dim_type_ids = dim_type_ids
+        ext_handler.overall_dim_type_id = overall_dim_type_id
         
+        # Initial scan executes synchronously while we are still inside IExternalCommand.Execute (valid API context)
         try:
-            win._on_scan(None, None)
+            win.execute_scan_in_api_context(doc, uidoc)
         except Exception as scan_e:
             forms.alert("Error during initial scan: {}".format(scan_e))
             
+        _active_win = win
         win.Show()
     except Exception as e:
         import traceback
