@@ -2768,12 +2768,46 @@ def _get_wall_curve_length(w):
     return 0.0
 
 
-def get_asm_wall_and_frame(doc, asm):
+def _flip_single_view_180(doc, v_d, wall_hint=None):
+    """Rotates a ViewSection `v_d` by 180 degrees around the vertical Z axis passing through the host wall's center."""
+    if not v_d:
+        return False
+    viewer_el = _find_viewer_element_for_view(doc, v_d)
+    if not viewer_el:
+        return False
+    w_center = None
+    try:
+        w = wall_hint
+        if w is None:
+            ctx_tmp = build_view_panel_context(doc, v_d)
+            if ctx_tmp:
+                w = ctx_tmp.get("wall")
+        if w is not None:
+            bb_w = w.get_BoundingBox(None)
+            if bb_w:
+                w_center = 0.5 * (bb_w.Min + bb_w.Max)
+    except Exception:
+        w_center = None
+    if w_center is None:
+        w_center = getattr(v_d, "Origin", DB.XYZ.Zero)
+
+    try:
+        DB.ElementTransformUtils.RotateElement(
+            doc, viewer_el.Id, DB.Line.CreateUnbound(w_center, DB.XYZ.BasisZ), math.pi
+        )
+        doc.Regenerate()
+        return True
+    except Exception:
+        return False
+
+
+def get_asm_wall_and_frame(doc, asm, flip_orientation=False):
     """Extracts the primary Wall of `asm` and constructs its 3D orthonormal Wall Frame (wx, wy, wz)
     along with all 3D solid boundary vertices of the wall.
     Uses Smart AS-CAST Face Detection on the Assembly's embedded accessories (Cast-in Plates CP1,
     Bracing Props, Strongbacks, Recesses, Dowel Tubes, Ferrules) so `wy` always points outward from
     the true AS-CAST face even if `wall.Orientation` was flipped during modeling.
+    When `flip_orientation=True`, explicitly inverts `wy` and `wx` by 180 degrees.
     """
     if not asm:
         return None
@@ -2829,17 +2863,37 @@ def get_asm_wall_and_frame(doc, asm):
         tier2_keys = ("dowel", "ferrule")
 
         for m in members:
-            bb_m = m.get_BoundingBox(None)
-            if not bb_m:
+            c_pt = None
+            try:
+                loc = getattr(m, "Location", None)
+                if isinstance(loc, DB.LocationPoint) and loc.Point:
+                    c_pt = loc.Point
+            except Exception:
+                c_pt = None
+            if c_pt is None:
+                bb_m = m.get_BoundingBox(None)
+                if bb_m:
+                    c_pt = 0.5 * (bb_m.Min + bb_m.Max)
+            if c_pt is None:
                 continue
-            c_pt = 0.5 * (bb_m.Min + bb_m.Max)
+
             rel_d = (c_pt.DotProduct(n0) - w_mid_d) / w_half_t
-            if abs(rel_d) < 0.08:
+            tz_dot = 0.0
+            try:
+                tz = m.GetTransform().BasisZ
+                if tz and tz.GetLength() > 1e-6:
+                    tz_dot = tz.Normalize().DotProduct(n0)
+            except Exception:
+                tz_dot = 0.0
+
+            if abs(rel_d) < 0.08 and abs(tz_dot) < 0.85:
                 continue
+
             fn_raw = "{} {}".format(get_family_name(m), get_type_name(getattr(m, "Symbol", m))).lower()
-            sgn = 1.0 if rel_d > 0 else -1.0
+            sgn = (1.0 if rel_d > 0 else -1.0) if abs(rel_d) >= 0.08 else (1.0 if tz_dot > 0 else -1.0)
+            weight_mag = max(abs(rel_d), abs(tz_dot))
             if any(k in fn_raw for k in tier1_keys):
-                score_n += 5.0 * min(abs(rel_d), 5.0) * sgn
+                score_n += 5.0 * min(weight_mag, 5.0) * sgn
             elif any(k in fn_raw for k in tier2_keys):
                 score_n += 1.0 * sgn
 
@@ -2847,6 +2901,9 @@ def get_asm_wall_and_frame(doc, asm):
             wy = n0 if score_n > 0 else (-n0)
     except Exception:
         wy = (-n0).Normalize()
+
+    if flip_orientation:
+        wy = (-wy).Normalize()
 
     wx = wz.CrossProduct(wy)
     if wx.GetLength() < 1e-6:
@@ -3470,7 +3527,7 @@ def _get_sheet_titleblock_type_id(doc, sheet_src):
     return DB.ElementId.InvalidElementId
 
 
-def create_or_sync_assembly_sheet_from_template(doc, sheet_src, target_asm, sync_viewports=True, clone_detail_number=True):
+def create_or_sync_assembly_sheet_from_template(doc, sheet_src, target_asm, sync_viewports=True, clone_detail_number=True, flip_view_dir=False):
     """
     If `target_asm` already has a Sheet, pairs and syncs its views with `sheet_src` (including synthesizing
     any missing views/legends/schedules and aligning 3D Wall-Frame orientations).
@@ -3482,7 +3539,7 @@ def create_or_sync_assembly_sheet_from_template(doc, sheet_src, target_asm, sync
     if existing_sheet and len(existing_sheet.GetAllViewports()) > 0:
         return pair_and_sync_sheet_views(
             doc, sheet_src, existing_sheet, sync_viewports=sync_viewports, target_asm=target_asm,
-            clone_detail_number=clone_detail_number
+            clone_detail_number=clone_detail_number, flip_view_dir=flip_view_dir
         ), False
 
     if not target_asm.AllowsAssemblyViewCreation():
@@ -3493,8 +3550,8 @@ def create_or_sync_assembly_sheet_from_template(doc, sheet_src, target_asm, sync
         return [], False
 
     asm_src = _get_sheet_assembly(doc, sheet_src)
-    f_src = get_asm_wall_and_frame(doc, asm_src)
-    f_dst = get_asm_wall_and_frame(doc, target_asm)
+    f_src = get_asm_wall_and_frame(doc, asm_src, flip_orientation=False)
+    f_dst = get_asm_wall_and_frame(doc, target_asm, flip_orientation=flip_view_dir)
     src_asm_name = get_assembly_type_name(asm_src) if asm_src else ""
     dst_asm_name = get_assembly_type_name(target_asm)
 
@@ -3748,14 +3805,14 @@ def _get_view_prefix_token(view):
     return name
 
 
-def pair_and_sync_sheet_views(doc, sheet_src, sheet_dst, sync_viewports=True, target_asm=None, clone_detail_number=True):
+def pair_and_sync_sheet_views(doc, sheet_src, sheet_dst, sync_viewports=True, target_asm=None, clone_detail_number=True, flip_view_dir=False):
     vps_src = [doc.GetElement(vid) for vid in sheet_src.GetAllViewports()]
     vps_dst = [doc.GetElement(vid) for vid in sheet_dst.GetAllViewports()]
 
     asm_src = _get_sheet_assembly(doc, sheet_src)
     asm_dst = target_asm or _get_sheet_assembly(doc, sheet_dst)
-    f_src = get_asm_wall_and_frame(doc, asm_src)
-    f_dst = get_asm_wall_and_frame(doc, asm_dst)
+    f_src = get_asm_wall_and_frame(doc, asm_src, flip_orientation=False)
+    f_dst = get_asm_wall_and_frame(doc, asm_dst, flip_orientation=flip_view_dir)
     src_asm_name = get_assembly_type_name(asm_src) if asm_src else ""
     dst_asm_name = get_assembly_type_name(asm_dst) if asm_dst else (sheet_dst.SheetNumber or "ASM")
 
@@ -3919,6 +3976,20 @@ def pair_and_sync_sheet_views(doc, sheet_src, sheet_dst, sync_viewports=True, ta
         except Exception:
             if st.HasStarted():
                 st.RollBack()
+    elif flip_view_dir:
+        st_flip = DB.SubTransaction(doc)
+        try:
+            st_flip.Start()
+            for v_src, _, v_dst, _ in paired_vp_records:
+                if v_src and v_dst and v_src.ViewType not in (DB.ViewType.ThreeD, DB.ViewType.Schedule, DB.ViewType.DrawingSheet, DB.ViewType.Legend):
+                    if f_src and f_dst:
+                        _align_assembly_view_to_template_wall_frame(doc, v_src, f_src, v_dst, f_dst)
+                    else:
+                        _flip_single_view_180(doc, v_dst)
+            st_flip.Commit()
+        except Exception:
+            if st_flip.HasStarted():
+                st_flip.RollBack()
 
     return paired_views
 
@@ -4001,6 +4072,10 @@ def clone_single_view_pair(doc, view_src, view_dst, options):
     st_view = DB.SubTransaction(doc)
     try:
         st_view.Start()
+
+        if options.get("flip_view_dir", False) and not options.get("_sheet_aligned", False):
+            _flip_single_view_180(doc, view_dst, wall_hint=ctx_dst.get("wall"))
+            ctx_dst = build_view_panel_context(doc, view_dst) or ctx_dst
 
         if options.get("clean_existing", False):
             clean_target_view_annotations(
@@ -4389,6 +4464,7 @@ class CloneShopDrawingWindow(forms.WPFWindow):
             "sync_viewports": bool(self.chkSyncViewports.IsChecked),
             "clone_detail_number": bool(self.chkCloneDetailNumber.IsChecked) if hasattr(self, "chkCloneDetailNumber") else True,
             "clean_existing": bool(self.chkCleanExisting.IsChecked),
+            "flip_view_dir": bool(self.chkFlipViewDir.IsChecked) if hasattr(self, "chkFlipViewDir") else False,
         }
 
         # P0-1: 2-tier confirmation dialog if Clean Existing is checked
@@ -4456,13 +4532,17 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                 pass
 
             if mode == "ASSEMBLY":
+                options["_sheet_aligned"] = True
                 sheet_src = src_item.Element
                 for target_asm in targets:
                     asm_name = target_asm.Name
-                    log(u"[ASSEMBLY] Bắt đầu xử lý Target Assembly: {} (Id: {})".format(asm_name, target_asm.Id.IntegerValue))
+                    log(u"[ASSEMBLY] Bắt đầu xử lý Target Assembly: {} (Id: {}) | FlipViewDir={}".format(
+                        asm_name, target_asm.Id.IntegerValue, options.get("flip_view_dir", False)
+                    ))
                     view_pairs, was_created = create_or_sync_assembly_sheet_from_template(
                         doc, sheet_src, target_asm, sync_viewports=options["sync_viewports"],
-                        clone_detail_number=options["clone_detail_number"]
+                        clone_detail_number=options["clone_detail_number"],
+                        flip_view_dir=options.get("flip_view_dir", False)
                     )
                     if was_created:
                         created_sheets += 1
@@ -4490,12 +4570,16 @@ class CloneShopDrawingWindow(forms.WPFWindow):
                             log(u"  + Hoàn tất đồng bộ tọa độ Viewports trên Sheet của [{}]".format(asm_name))
 
             elif mode == "SHEET":
+                options["_sheet_aligned"] = True
                 sheet_src = src_item.Element
                 for sheet_dst in targets:
-                    log(u"[SHEET] Bắt đầu xử lý Target Sheet: {} - {}".format(sheet_dst.SheetNumber, sheet_dst.Name))
+                    log(u"[SHEET] Bắt đầu xử lý Target Sheet: {} - {} | FlipViewDir={}".format(
+                        sheet_dst.SheetNumber, sheet_dst.Name, options.get("flip_view_dir", False)
+                    ))
                     view_pairs = pair_and_sync_sheet_views(
                         doc, sheet_src, sheet_dst, sync_viewports=options["sync_viewports"],
-                        clone_detail_number=options["clone_detail_number"]
+                        clone_detail_number=options["clone_detail_number"],
+                        flip_view_dir=options.get("flip_view_dir", False)
                     )
                     for v_src, v_dst in view_pairs:
                         log(u"  -> Bắt đầu clone View [{}] -> [{}]".format(v_src.Name, v_dst.Name))

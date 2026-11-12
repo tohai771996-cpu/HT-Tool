@@ -171,6 +171,9 @@
                     <CheckBox x:Name="chkClone2D" IsChecked="True" Margin="0,3"
                               Content="Chữ ghi chú (TextNote), Ký hiệu 2D (Detail Item/Line/Region)"
                               Foreground="#1E293B"/>
+                    <CheckBox x:Name="chkFlipViewDir" IsChecked="False" Margin="0,3"
+                              Content="🔄 Đảo ngược hướng nhìn View đích 180° (Flip View Direction)"
+                              Foreground="#B45309" FontWeight="SemiBold"/>
                 </UniformGrid>
             </StackPanel>
         </Border>
