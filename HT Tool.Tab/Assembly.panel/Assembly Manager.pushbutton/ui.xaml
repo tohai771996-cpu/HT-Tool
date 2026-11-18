@@ -113,6 +113,14 @@
                         </StackPanel>
                     </Border>
 
+                    <Border Style="{StaticResource KpiCardStyle}" Background="#FEF3C7" BorderBrush="#FCD34D" BorderThickness="1"
+                            ToolTip="Số lượng Assembly có từ 2 Sheet bản vẽ trở lên (ví dụ: .1 và .2)">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="📑 2+ Sheets" FontSize="10" Foreground="#92400E" HorizontalAlignment="Center"/>
+                            <TextBlock x:Name="lblKpiMultiSheet" Text="0" FontSize="15" FontWeight="Bold" Foreground="#D97706" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+
                     <Border Style="{StaticResource KpiCardStyle}" Background="#FEE2E2" BorderBrush="#FCA5A5" BorderThickness="1">
                         <StackPanel HorizontalAlignment="Center">
                             <TextBlock Text="Chưa có Sheet" FontSize="10" Foreground="#991B1B" HorizontalAlignment="Center"/>
@@ -147,6 +155,7 @@
                     <ComboBoxItem Content="📋 Giai đoạn: PREPARATION"/>
                     <ComboBoxItem Content="⚪ Chưa tick giai đoạn"/>
                     <ComboBoxItem Content="✅ Đã có Sheet"/>
+                    <ComboBoxItem Content="📑 Có từ 2 Sheets trở lên (2+ Sheets)"/>
                     <ComboBoxItem Content="⚠️ Chưa có Sheet"/>
                     <ComboBoxItem Content="❌ Chưa tạo View nào"/>
                 </ComboBox>
@@ -183,16 +192,17 @@
                                 </DataTemplate>
                             </GridViewColumn.CellTemplate>
                         </GridViewColumn>
-                        <GridViewColumn Header="Assembly Name" Width="140" DisplayMemberBinding="{Binding AssemblyName}"/>
-                        <GridViewColumn Header="Loại cấu kiện" Width="95" DisplayMemberBinding="{Binding CategoryName}"/>
-                        <GridViewColumn Header="Tầng (Level)" Width="110" DisplayMemberBinding="{Binding LevelName}"/>
-                        <GridViewColumn Header="Số CK" Width="65" DisplayMemberBinding="{Binding MemberCount}"/>
-                        <GridViewColumn Header="Số Views" Width="65" DisplayMemberBinding="{Binding ViewCount}"/>
-                        <GridViewColumn Header="Sheet Number" Width="110" DisplayMemberBinding="{Binding SheetNumber}"/>
-                        <GridViewColumn Header="Tên Sheet" Width="180" DisplayMemberBinding="{Binding SheetName}"/>
-                        <GridViewColumn Header="Giai Đoạn (Issue)" Width="120" DisplayMemberBinding="{Binding IssueStatus}"/>
-                        <GridViewColumn Header="Trạng Thái Sheet" Width="175" DisplayMemberBinding="{Binding StatusText}"/>
-                        <GridViewColumn Header="Current Revision" Width="115" DisplayMemberBinding="{Binding CurrentRevision}"/>
+                        <GridViewColumn Header="Assembly Name" Width="130" DisplayMemberBinding="{Binding AssemblyName}"/>
+                        <GridViewColumn Header="Loại cấu kiện" Width="90" DisplayMemberBinding="{Binding CategoryName}"/>
+                        <GridViewColumn Header="Tầng (Level)" Width="105" DisplayMemberBinding="{Binding LevelName}"/>
+                        <GridViewColumn Header="Số CK" Width="55" DisplayMemberBinding="{Binding MemberCount}"/>
+                        <GridViewColumn Header="Số Views" Width="62" DisplayMemberBinding="{Binding ViewCount}"/>
+                        <GridViewColumn Header="Số Sheets" Width="72" DisplayMemberBinding="{Binding SheetCountDisplay}"/>
+                        <GridViewColumn Header="Sheet Number" Width="155" DisplayMemberBinding="{Binding SheetNumber}"/>
+                        <GridViewColumn Header="Tên Sheet" Width="170" DisplayMemberBinding="{Binding SheetName}"/>
+                        <GridViewColumn Header="Giai Đoạn (Issue)" Width="115" DisplayMemberBinding="{Binding IssueStatus}"/>
+                        <GridViewColumn Header="Trạng Thái Sheet" Width="180" DisplayMemberBinding="{Binding StatusText}"/>
+                        <GridViewColumn Header="Current Revision" Width="110" DisplayMemberBinding="{Binding CurrentRevision}"/>
                     </GridView>
                 </ListView.View>
             </ListView>

@@ -372,7 +372,7 @@ class AssemblyRowModel(object):
 
         all_views = DB.FilteredElementCollector(doc).OfClass(DB.View).WhereElementIsNotElementType().ToElements()
         asm_views_map = {}
-        asm_sheet_map = {}
+        asm_sheets_map = {}
         
         for v in all_views:
             try:
@@ -383,7 +383,9 @@ class AssemblyRowModel(object):
                 if aid and aid != DB.ElementId.InvalidElementId:
                     aid_val = aid.IntegerValue
                     if isinstance(v, DB.ViewSheet):
-                        asm_sheet_map[aid_val] = v
+                        if aid_val not in asm_sheets_map:
+                            asm_sheets_map[aid_val] = []
+                        asm_sheets_map[aid_val].append(v)
                     else:
                         if aid_val not in asm_views_map:
                             asm_views_map[aid_val] = []
@@ -408,9 +410,11 @@ class AssemblyRowModel(object):
         for asm in sorted(assemblies, key=lambda x: cls.get_type_name(doc.GetElement(x.GetTypeId())) or (cls.get_type_name(x) if x else '')):
             aid_val = asm.Id.IntegerValue
             views = asm_views_map.get(aid_val, [])
-            sheet = asm_sheet_map.get(aid_val, None)
-            titleblocks = sheet_tb_map.get(sheet.Id.IntegerValue, []) if sheet else []
-            rows.append(cls(asm, views, sheet, titleblocks))
+            sheets = sorted(asm_sheets_map.get(aid_val, []), key=lambda s: getattr(s, "SheetNumber", "") or "")
+            titleblocks = []
+            for sh in sheets:
+                titleblocks.extend(sheet_tb_map.get(sh.Id.IntegerValue, []))
+            rows.append(cls(asm, views, sheets, titleblocks))
 
         # Ghi log chẩn đoán tham số TitleBlock ra thư mục temp
         try:
@@ -419,8 +423,8 @@ class AssemblyRowModel(object):
             with codecs.open(log_path, 'w', 'utf-8') as f:
                 f.write(u"=== ASSEMBLY MANAGER AUDIT LOG ===\n")
                 for r in rows:
-                    if "203" in r.SheetNumber or "201" in r.SheetNumber or "202" in r.SheetNumber:
-                        f.write(u"\nSheet: {}, Asm: {}\n".format(r.SheetNumber, r.AssemblyName))
+                    if "203" in r.SheetNumber or "201" in r.SheetNumber or "202" in r.SheetNumber or r.IsMultiSheet:
+                        f.write(u"\nSheets ({}): {}, Asm: {}\n".format(r.SheetCount, r.SheetNumber, r.AssemblyName))
                         f.write(u"TitleBlocks count: {}\n".format(len(r.titleblocks)))
                         for tb in r.titleblocks:
                             f.write(u"  TB Id: {}\n".format(tb.Id.IntegerValue))
@@ -433,7 +437,7 @@ class AssemblyRowModel(object):
 
         return rows
 
-    def __init__(self, asm, asm_views, asm_sheet, titleblocks=None):
+    def __init__(self, asm, asm_views, asm_sheets, titleblocks=None):
         import Autodesk.Revit.DB as DB
         self.asm = asm
         self.doc = asm.Document
@@ -464,34 +468,66 @@ class AssemblyRowModel(object):
                         self.LevelName = lvl_elem.Name
                         break
                         
-        # Views & Sheet
+        # Views & Sheets (Hỗ trợ 1 hoặc nhiều Sheet cho mỗi Assembly)
         self.ViewCount = len(asm_views)
         self.views = list(asm_views) if asm_views else []
-        self.sheet = asm_sheet
-        if asm_sheet:
-            self.SheetNumber = asm_sheet.SheetNumber
-            self.SheetName = asm_sheet.Name
-            self.HasSheet = True
-            self.CurrentRevision = self.get_sheet_current_revision(asm_sheet, self.titleblocks)
+        if isinstance(asm_sheets, (list, tuple)):
+            self.sheets = sorted([s for s in asm_sheets if s is not None], key=lambda s: getattr(s, "SheetNumber", "") or "")
+        elif asm_sheets is not None:
+            self.sheets = [asm_sheets]
+        else:
+            self.sheets = []
+
+        self.sheet = self.sheets[0] if self.sheets else None
+        self.SheetCount = len(self.sheets)
+        self.HasSheet = (self.SheetCount > 0)
+        self.IsMultiSheet = (self.SheetCount >= 2)
+        self.refresh_sheet_display()
+        self.update_issue_status()
+
+    def refresh_sheet_display(self):
+        self.SheetCount = len(self.sheets)
+        self.HasSheet = (self.SheetCount > 0)
+        self.IsMultiSheet = (self.SheetCount >= 2)
+        self.sheet = self.sheets[0] if self.sheets else None
+
+        if self.SheetCount >= 2:
+            self.SheetCountDisplay = u"📑 {} Sheets".format(self.SheetCount)
+        else:
+            self.SheetCountDisplay = str(self.SheetCount)
+
+        if self.sheets:
+            self.SheetNumber = u", ".join(s.SheetNumber for s in self.sheets)
+            unique_names = []
+            for s in self.sheets:
+                if s.Name not in unique_names:
+                    unique_names.append(s.Name)
+            self.SheetName = u" | ".join(unique_names)
+
+            revs = []
+            for s in self.sheets:
+                s_tbs = [tb for tb in self.titleblocks if getattr(tb, "OwnerViewId", None) == s.Id]
+                r_str = self.get_sheet_current_revision(s, s_tbs or self.titleblocks)
+                if r_str not in revs:
+                    revs.append(r_str)
+            self.CurrentRevision = u", ".join(revs) if revs else u"—"
         else:
             self.SheetNumber = u"(Chưa có)"
             self.SheetName = u"—"
-            self.HasSheet = False
             self.CurrentRevision = u"—"
 
-        self.update_issue_status()
-
     def update_issue_status(self):
+        self.refresh_sheet_display()
         if self.HasSheet:
-            self.CurrentRevision = self.get_sheet_current_revision(self.sheet, self.titleblocks)
             self.IssueStatus = self.get_sheet_issue_status(self.titleblocks)
             self.IsIFC = (self.IssueStatus == "IFC")
             self.IsIFA = (self.IssueStatus == "IFA")
             self.IsPREP = (self.IssueStatus == "PREPARATION")
-            if self.IssueStatus in ["IFC", "IFA", "PREPARATION"]:
-                self.StatusText = u"Đã có Sheet ({})".format(self.IssueStatus)
+            stage_label = self.IssueStatus if self.IssueStatus in ["IFC", "IFA", "PREPARATION"] else u"Chưa tick"
+            if self.SheetCount >= 2:
+                self.StatusText = u"📑 Đã có {} Sheets ({})".format(self.SheetCount, stage_label)
             else:
-                self.StatusText = u"Đã có Sheet (Chưa tick)"
+                self.StatusText = u"Đã có Sheet ({})".format(stage_label)
         else:
             self.CurrentRevision = u"—"
             self.IssueStatus = u"—"
@@ -658,6 +694,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
     def update_kpi(self):
         total = len(self.all_rows)
         has_sheet = sum(1 for r in self.all_rows if r.HasSheet)
+        multi_sheet = sum(1 for r in self.all_rows if getattr(r, "IsMultiSheet", False))
         no_sheet = total - has_sheet
         count_ifc = sum(1 for r in self.all_rows if r.IsIFC)
         count_ifa = sum(1 for r in self.all_rows if r.IsIFA)
@@ -665,6 +702,8 @@ class AssemblyManagerWindow(forms.WPFWindow):
         
         self.lblKpiTotal.Text = str(total)
         self.lblKpiHasSheet.Text = str(has_sheet)
+        if hasattr(self, "lblKpiMultiSheet") and self.lblKpiMultiSheet:
+            self.lblKpiMultiSheet.Text = str(multi_sheet)
         self.lblKpiNoSheet.Text = str(no_sheet)
         self.lblKpiIFC.Text = str(count_ifc)
         self.lblKpiIFA.Text = str(count_ifa)
@@ -683,7 +722,9 @@ class AssemblyManagerWindow(forms.WPFWindow):
                 search_query in r.SheetName.lower() or
                 search_query in r.LevelName.lower() or
                 search_query in r.IssueStatus.lower() or
-                search_query in getattr(r, 'CurrentRevision', '').lower()
+                search_query in getattr(r, 'CurrentRevision', '').lower() or
+                search_query in getattr(r, 'SheetCountDisplay', '').lower() or
+                search_query in getattr(r, 'StatusText', '').lower()
             ) if search_query else True
             
             if not matches_search:
@@ -700,8 +741,10 @@ class AssemblyManagerWindow(forms.WPFWindow):
             elif filter_mode == 5:
                 if not r.HasSheet: continue
             elif filter_mode == 6:
-                if r.HasSheet: continue
+                if not getattr(r, "IsMultiSheet", False): continue
             elif filter_mode == 7:
+                if r.HasSheet: continue
+            elif filter_mode == 8:
                 if r.ViewCount > 0: continue
                 
             filtered.append(r)
@@ -791,7 +834,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
             plan.append({
                 "row": r,
                 "asm_id": r.asm.Id,
-                "sheet_id": r.sheet.Id if (r.sheet and sync_sheet) else None,
+                "sheet_ids": [sh.Id for sh in r.sheets] if (r.sheets and sync_sheet) else [],
                 "old_asm_name": r.AssemblyName,
                 "new_asm_name": new_name,
                 "views": list(r.views) if (sync_views and hasattr(r, "views")) else []
@@ -820,12 +863,12 @@ class AssemblyManagerWindow(forms.WPFWindow):
                                 item["row"].set_type_name(asm_type, cur_tname + temp_tag)
                             except Exception:
                                 pass
-                    # Temp SheetNumber
-                    if item["sheet_id"]:
-                        sh = doc.GetElement(item["sheet_id"])
+                    # Temp SheetNumber cho tất cả các Sheet của Assembly
+                    for s_idx, s_id in enumerate(item["sheet_ids"]):
+                        sh = doc.GetElement(s_id)
                         if sh and isinstance(sh, DB.ViewSheet):
                             try:
-                                sh.SheetNumber = sh.SheetNumber + temp_tag
+                                sh.SheetNumber = sh.SheetNumber + "{}{}".format(temp_tag, s_idx)
                             except Exception:
                                 pass
 
@@ -854,9 +897,11 @@ class AssemblyManagerWindow(forms.WPFWindow):
                         except Exception:
                             pass
 
-                    # 2. Đổi Sheet Number & Sheet Name
-                    if item["sheet_id"]:
-                        sh = doc.GetElement(item["sheet_id"])
+                    # 2. Đổi Sheet Number & Sheet Name cho toàn bộ Sheets của Assembly (hỗ trợ .1, .2)
+                    fresh_sheets = []
+                    total_sh_for_asm = len(item["sheet_ids"])
+                    for s_idx, s_id in enumerate(item["sheet_ids"]):
+                        sh = doc.GetElement(s_id)
                         if sh and isinstance(sh, DB.ViewSheet):
                             clean_snum = sh.SheetNumber
                             if "_HTTMP_" in clean_snum:
@@ -864,6 +909,8 @@ class AssemblyManagerWindow(forms.WPFWindow):
 
                             if old_name in clean_snum:
                                 target_snum = clean_snum.replace(old_name, new_name)
+                            elif total_sh_for_asm >= 2:
+                                target_snum = "{}.{}".format(new_name, s_idx + 1)
                             else:
                                 target_snum = new_name
 
@@ -879,14 +926,17 @@ class AssemblyManagerWindow(forms.WPFWindow):
                                     scnt += 1
                                     if scnt > 50:
                                         break
-                            r.SheetNumber = sh.SheetNumber
 
                             try:
                                 if old_name in sh.Name:
                                     sh.Name = sh.Name.replace(old_name, new_name)
-                                    r.SheetName = sh.Name
                             except Exception:
                                 pass
+                            fresh_sheets.append(sh)
+
+                    if fresh_sheets:
+                        r.sheets = sorted(fresh_sheets, key=lambda s: getattr(s, "SheetNumber", "") or "")
+                        r.refresh_sheet_display()
 
                     # 3. Đổi tên các View con bên trong Assembly
                     for v_elem in item["views"]:
@@ -1132,13 +1182,16 @@ class AssemblyManagerWindow(forms.WPFWindow):
             forms.alert(u"Vui lòng tích chọn ít nhất 1 Assembly để gán Revision.", title=u"Thông báo")
             return
 
-        checked_with_sheet = [r for r in checked if r.HasSheet and r.sheet]
+        checked_with_sheet = [r for r in checked if r.HasSheet and r.sheets]
         if not checked_with_sheet:
             forms.alert(u"Các Assembly được chọn hiện chưa có Sheet bản vẽ nào được tạo.\nVui lòng tạo Sheet trước khi gán Revision.", title=u"Thông báo")
             return
 
+        total_sheets_target = sum(len(r.sheets) for r in checked_with_sheet)
         no_sheet_count = len(checked) - len(checked_with_sheet)
-        msg = u"Bạn có muốn gán Revision '{}' cho {} bản vẽ Assembly được chọn?".format(rev_display, len(checked_with_sheet))
+        msg = u"Bạn có muốn gán Revision '{}' cho {} Assembly được chọn (tổng cộng {} Sheet bản vẽ)?".format(
+            rev_display, len(checked_with_sheet), total_sheets_target
+        )
         if no_sheet_count > 0:
             msg += u"\n(Lưu ý: {} Assembly chưa có Sheet sẽ được tự động bỏ qua)".format(no_sheet_count)
 
@@ -1146,7 +1199,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         if not confirm:
             return
 
-        sheet_plan = [(r, r.sheet.Id) for r in checked_with_sheet]
+        sheet_plan = [(r, [sh.Id for sh in r.sheets]) for r in checked_with_sheet]
 
         win_self = self
         def do_set_revision(uiapp):
@@ -1172,53 +1225,61 @@ class AssemblyManagerWindow(forms.WPFWindow):
             try:
                 t.Start()
                 updated_count = 0
-                for r, s_id in sheet_plan:
-                    sh = doc.GetElement(s_id)
-                    if sh and isinstance(sh, DB.ViewSheet):
-                        # A. Native Revit Additional Revisions on Sheet (Revisions on Sheet)
-                        try:
-                            curr_rev_ids = list(sh.GetAdditionalRevisionIds())
-                            if target_rev.Id not in curr_rev_ids:
-                                curr_rev_ids.append(target_rev.Id)
-                                sh.SetAdditionalRevisionIds(List[DB.ElementId](curr_rev_ids))
-                            updated_count += 1
-                        except Exception:
-                            pass
-
-                        # Lấy số revision thực tế hiển thị trên sheet này sau khi gán
-                        sheet_rev_num = ""
-                        try:
-                            sheet_rev_num = sh.GetRevisionNumberOnSheet(target_rev.Id)
-                        except Exception:
-                            sheet_rev_num = ""
-                        if not sheet_rev_num:
-                            sheet_rev_num = rev_num_str
-
-                        # B. Fallback parameters trên Sheet & Titleblocks
-                        candidates = ["Current Revision", "Revision", "REV", "Rev", "Phiên bản"]
-                        for c in candidates:
+                for r, s_ids in sheet_plan:
+                    fresh_sheets = []
+                    last_sheet_rev_num = rev_num_str
+                    for s_id in s_ids:
+                        sh = doc.GetElement(s_id)
+                        if sh and isinstance(sh, DB.ViewSheet):
+                            fresh_sheets.append(sh)
+                            # A. Native Revit Additional Revisions on Sheet (Revisions on Sheet)
                             try:
-                                p = sh.LookupParameter(c)
-                                if p and not p.IsReadOnly and p.StorageType == DB.StorageType.String:
-                                    p.Set(sheet_rev_num)
+                                curr_rev_ids = list(sh.GetAdditionalRevisionIds())
+                                if target_rev.Id not in curr_rev_ids:
+                                    curr_rev_ids.append(target_rev.Id)
+                                    sh.SetAdditionalRevisionIds(List[DB.ElementId](curr_rev_ids))
+                                updated_count += 1
                             except Exception:
                                 pass
 
-                        fresh_tbs = []
-                        for tb_id in [tb.Id for tb in r.titleblocks]:
-                            tb = doc.GetElement(tb_id)
-                            if tb:
-                                fresh_tbs.append(tb)
-                                for c in candidates:
-                                    try:
-                                        p = tb.LookupParameter(c)
-                                        if p and not p.IsReadOnly and p.StorageType == DB.StorageType.String:
-                                            p.Set(sheet_rev_num)
-                                    except Exception:
-                                        pass
-                        r.titleblocks = fresh_tbs
-                        r.sheet = sh
-                        r.CurrentRevision = r.get_sheet_current_revision(sh, fresh_tbs)
+                            # Lấy số revision thực tế hiển thị trên sheet này sau khi gán
+                            sheet_rev_num = ""
+                            try:
+                                sheet_rev_num = sh.GetRevisionNumberOnSheet(target_rev.Id)
+                            except Exception:
+                                sheet_rev_num = ""
+                            if not sheet_rev_num:
+                                sheet_rev_num = rev_num_str
+                            last_sheet_rev_num = sheet_rev_num
+
+                            # B. Fallback parameters trên Sheet
+                            candidates = ["Current Revision", "Revision", "REV", "Rev", "Phiên bản"]
+                            for c in candidates:
+                                try:
+                                    p = sh.LookupParameter(c)
+                                    if p and not p.IsReadOnly and p.StorageType == DB.StorageType.String:
+                                        p.Set(sheet_rev_num)
+                                except Exception:
+                                    pass
+
+                    # C. Fallback parameters trên toàn bộ Titleblocks của các Sheet thuộc Assembly
+                    candidates = ["Current Revision", "Revision", "REV", "Rev", "Phiên bản"]
+                    fresh_tbs = []
+                    for tb_id in [tb.Id for tb in r.titleblocks]:
+                        tb = doc.GetElement(tb_id)
+                        if tb:
+                            fresh_tbs.append(tb)
+                            for c in candidates:
+                                try:
+                                    p = tb.LookupParameter(c)
+                                    if p and not p.IsReadOnly and p.StorageType == DB.StorageType.String:
+                                        p.Set(last_sheet_rev_num)
+                                except Exception:
+                                    pass
+                    r.titleblocks = fresh_tbs
+                    if fresh_sheets:
+                        r.sheets = sorted(fresh_sheets, key=lambda s: getattr(s, "SheetNumber", "") or "")
+                    r.update_issue_status()
 
                 doc.Regenerate()
                 t.Commit()
@@ -1236,7 +1297,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         from pyrevit import forms
         self.lvAssemblies.Items.Refresh()
         forms.alert(
-            u"Đã gán thành công Revision '{}' cho {} bản vẽ Assembly!".format(rev_num_str, updated_count),
+            u"Đã gán thành công Revision '{}' cho {} Sheet bản vẽ (thuộc {} Assembly)!".format(rev_num_str, updated_count, total_target),
             title=u"Thành công"
         )
 
@@ -1271,33 +1332,43 @@ class AssemblyManagerWindow(forms.WPFWindow):
         if not self.lvAssemblies.SelectedItem:
             return
         row = self.lvAssemblies.SelectedItem
-        if not row.sheet:
+        row_sheets = getattr(row, "sheets", None) or ([row.sheet] if getattr(row, "sheet", None) else [])
+        if not row_sheets:
             from pyrevit import forms
             forms.alert(u"Assembly '{}' hiện chưa có Sheet bản vẽ.".format(row.AssemblyName), title=u"Thông báo")
             return
-        self._open_sheets_in_revit([row.sheet.Id])
+        # Mở toàn bộ các Sheet của Assembly cùng 1 lúc (ví dụ cả .1 và .2)
+        self._open_sheets_in_revit([sh.Id for sh in row_sheets])
 
     def on_open_sheet(self, sender, args):
         from pyrevit import forms
         # 1. Ưu tiên lấy tất cả các hàng được tích checkbox có Sheet
-        checked_with_sheet = [r for r in self.displayed_rows if r.IsChecked and r.sheet]
+        checked_with_sheet = [r for r in self.displayed_rows if r.IsChecked and getattr(r, "HasSheet", False)]
         
         target_sheet_ids = []
         if checked_with_sheet:
-            if len(checked_with_sheet) > 10:
+            for r in checked_with_sheet:
+                r_sheets = getattr(r, "sheets", None) or ([r.sheet] if getattr(r, "sheet", None) else [])
+                for sh in r_sheets:
+                    if sh and sh.Id not in target_sheet_ids:
+                        target_sheet_ids.append(sh.Id)
+
+            if len(target_sheet_ids) > 10:
                 confirm = forms.alert(
-                    u"Bạn đang chọn mở {} Sheet cùng lúc trong Revit.\nViệc mở quá nhiều tab có thể làm chậm Revit. Bạn có muốn tiếp tục?".format(len(checked_with_sheet)),
+                    u"Bạn đang chọn mở {} Sheet (từ {} Assembly) cùng lúc trong Revit.\nViệc mở quá nhiều tab có thể làm chậm Revit. Bạn có muốn tiếp tục?".format(
+                        len(target_sheet_ids), len(checked_with_sheet)
+                    ),
                     title=u"Xác nhận mở nhiều Sheet",
                     yes=True, no=True
                 )
                 if not confirm:
                     return
-            target_sheet_ids = [r.sheet.Id for r in checked_with_sheet]
         else:
-            # 2. Nếu không tích chọn checkbox nào -> lấy hàng đang được click chọn trong bảng
+            # 2. Nếu không tích chọn checkbox nào -> lấy hàng đang được click chọn trong bảng (mở toàn bộ các Sheet của Assembly đó)
             sel = self.lvAssemblies.SelectedItem
-            if sel and sel.sheet:
-                target_sheet_ids = [sel.sheet.Id]
+            if sel:
+                sel_sheets = getattr(sel, "sheets", None) or ([sel.sheet] if getattr(sel, "sheet", None) else [])
+                target_sheet_ids = [sh.Id for sh in sel_sheets if sh]
 
         if not target_sheet_ids:
             checked_any = [r for r in self.displayed_rows if r.IsChecked]
@@ -1315,7 +1386,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
             uidoc = uiapp.ActiveUIDocument
             if not uidoc: return
             doc = uidoc.Document
-            # Mở theo thứ tự đảo ngược để Sheet đầu tiên trong danh sách trở thành Active Tab trên cùng
+            # Mở theo thứ tự đảo ngược để Sheet đầu tiên (.1) trong danh sách trở thành Active Tab trên cùng, còn Sheet .2 mở sẵn ngay bên cạnh
             for s_id in reversed(sheet_ids):
                 try:
                     sh = doc.GetElement(s_id)
@@ -1330,11 +1401,11 @@ class AssemblyManagerWindow(forms.WPFWindow):
         from pyrevit import forms
         import datetime
 
-        # 1. Thu thập các sheet được tích chọn
-        checked_with_sheet = [r for r in self.displayed_rows if r.IsChecked and r.sheet]
+        # 1. Thu thập các Assembly có sheet được tích chọn
+        checked_with_sheet = [r for r in self.displayed_rows if r.IsChecked and getattr(r, "HasSheet", False)]
         if not checked_with_sheet:
             sel = self.lvAssemblies.SelectedItem
-            if sel and sel.sheet:
+            if sel and getattr(sel, "HasSheet", False):
                 checked_with_sheet = [sel]
 
         if not checked_with_sheet:
@@ -1344,6 +1415,13 @@ class AssemblyManagerWindow(forms.WPFWindow):
             else:
                 forms.alert(u"Vui lòng tích chọn ít nhất 1 Assembly đã có Sheet để tạo Set In.", title=u"Thông báo")
             return
+
+        sheet_ids = []
+        for r in checked_with_sheet:
+            r_sheets = getattr(r, "sheets", None) or ([r.sheet] if getattr(r, "sheet", None) else [])
+            for sh in r_sheets:
+                if sh and sh.Id not in sheet_ids:
+                    sheet_ids.append(sh.Id)
 
         # 2. Tự động xác định giai đoạn (Issue stage) để gợi ý tên Set In
         stages = set(r.IssueStatus for r in checked_with_sheet if r.IssueStatus and r.IssueStatus != u"—" and r.IssueStatus != u"Chưa tick")
@@ -1363,7 +1441,9 @@ class AssemblyManagerWindow(forms.WPFWindow):
 
         # 3. Hộp thoại hỏi tên Set In
         set_name = forms.ask_for_string(
-            prompt=u"Nhập tên Set In cho {} bản vẽ được chọn\n(Dùng cho lệnh Print Ctrl+P hoặc Export PDF / DWG):".format(len(checked_with_sheet)),
+            prompt=u"Nhập tên Set In cho {} Sheet bản vẽ (thuộc {} Assembly được chọn)\n(Dùng cho lệnh Print Ctrl+P hoặc Export PDF / DWG):".format(
+                len(sheet_ids), len(checked_with_sheet)
+            ),
             default=default_name,
             title=u"Tạo Set In (Sheet Set)"
         )
@@ -1371,7 +1451,6 @@ class AssemblyManagerWindow(forms.WPFWindow):
             return
 
         set_name = self.sanitize_name(set_name.strip())
-        sheet_ids = [r.sheet.Id for r in checked_with_sheet]
         win_self = self
 
         def do_create_set(uiapp):
