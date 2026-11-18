@@ -34,7 +34,7 @@ from Autodesk.Revit.DB import (
     BuiltInCategory, BuiltInParameter, ElementId, FilteredElementCollector,
     DimensionType, DimensionStyleType, Line, XYZ, Reference, ReferenceArray,
     FamilyInstance, FamilyInstanceReferenceType, Wall, Solid, PlanarFace,
-    GeometryInstance, Options, GraphicsStyleType, Transaction
+    GeometryInstance, Options, GraphicsStyleType, Transaction, ViewSheet
 )
 from pyrevit import forms, revit, script
 import System
@@ -154,8 +154,47 @@ class FamilyItemViewModel(object):
         self.IsChecked = is_checked
 
 
+def resolve_target_model_view(doc, active_view):
+    """If active_view is a ViewSheet, automatically find the primary elevation view (e.g. PLAN AS CAST / PLAN - ...) placed on it."""
+    if not active_view or active_view.IsTemplate:
+        return None
+    if not isinstance(active_view, ViewSheet):
+        return active_view
+    try:
+        placed_ids = list(active_view.GetAllPlacedViews())
+    except Exception:
+        placed_ids = []
+    candidates = []
+    for vid in placed_ids:
+        v = doc.GetElement(vid)
+        if not v or v.IsTemplate or isinstance(v, ViewSheet):
+            continue
+        try:
+            up_dir = v.UpDirection
+            if not up_dir:
+                continue
+        except Exception:
+            continue
+        vname_u = (v.Name or "").upper()
+        # Score placed views: prefer vertical elevation views (UpDirection.Z ~ 1.0) with "PLAN" in name and not "REO"/"REINFORCEMENT"
+        score = 0
+        if abs(up_dir.Z) > 0.9:
+            score += 50
+        if "PLAN" in vname_u and "REO" not in vname_u and "REINFORCEMENT" not in vname_u:
+            score += 100
+        elif "ELEV" in vname_u or "FRONT" in vname_u:
+            score += 60
+        elif "REO" in vname_u or "REINFORCEMENT" in vname_u:
+            score += 10
+        candidates.append((score, v))
+    if candidates:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates[0][1]
+    return None
+
+
 class AutoDimAssemblyWindow(forms.WPFWindow):
-    def __init__(self, xaml_path, view_name, assembly_name, family_items, dim_types, spot_types, config):
+    def __init__(self, xaml_path, view_name, assembly_name, family_items, dim_types, spot_types, config, ext_handler=None, ext_event=None):
         with codecs.open(xaml_path, 'r', 'utf-8-sig') as f:
             xaml_str = f.read().strip()
         if xaml_str.startswith(u'\ufeff'):
@@ -163,8 +202,8 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
         forms.WPFWindow.__init__(self, xaml_str, literal_string=True)
         self.confirmed = False
         self.family_items = family_items
-        self.dim_type_ids = [(name, dt.Id.IntegerValue) for name, dt in dim_types if dt and hasattr(dt, 'Id')]
-        self.spot_type_ids = [(name, st.Id.IntegerValue) for name, st in spot_types if st and hasattr(st, 'Id')]
+        self.dim_type_ids = [(name, dt.Id.IntegerValue if hasattr(dt, 'Id') else int(dt)) for name, dt in dim_types if dt is not None]
+        self.spot_type_ids = [(name, st.Id.IntegerValue if hasattr(st, 'Id') else int(st)) for name, st in spot_types if st is not None]
         self.selected_dim_type_id = None
         self.selected_spot_type_top_id = None
         self.selected_spot_type_bottom_id = None
@@ -172,8 +211,8 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
         self.auto_spot_elev = True
         self.all_element_ids = []
         self.scanned_view_id = None
-        self.ext_handler = None
-        self.ext_event = None
+        self.ext_handler = ext_handler
+        self.ext_event = ext_event
 
         self.lblSubTitle.Text = "Assembly: {} | View: {}".format(assembly_name, view_name)
         
@@ -347,10 +386,10 @@ class AutoDimAssemblyWindow(forms.WPFWindow):
 
     def execute_scan_in_api_context(self, doc, uidoc):
         """Must ONLY be called inside a valid Revit API Context (main() or IExternalEventHandler.Execute)."""
-        active_view = doc.ActiveView
+        active_view = resolve_target_model_view(doc, doc.ActiveView)
 
-        if not active_view or active_view.IsTemplate or isinstance(active_view, DB.ViewSheet if hasattr(DB, 'ViewSheet') else type(None)):
-            self.lblSubTitle.Text = "Please activate a valid Project/Assembly View."
+        if not active_view:
+            self.lblSubTitle.Text = "Please activate a valid Project/Assembly View or Sheet."
             self.lblSubTitle.Foreground = System.Windows.Media.Brushes.OrangeRed
             self.lblStatus.Text = "Active view is not a valid model/assembly view."
             self.lblStatus.Foreground = System.Windows.Media.Brushes.OrangeRed
@@ -2086,7 +2125,7 @@ class AutoDimLiveHandler(IExternalEventHandler):
             self.update_status("ERROR: {}".format(str(e)), 'Red')
 
     def do_run(self, doc, uidoc):
-        active_view = doc.ActiveView
+        active_view = resolve_target_model_view(doc, doc.ActiveView)
         win = self.ui
         if not win or not active_view or active_view.IsTemplate:
             self.update_status("Please activate a valid model/assembly view.", 'OrangeRed')
