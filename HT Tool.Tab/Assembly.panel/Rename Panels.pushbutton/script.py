@@ -116,7 +116,7 @@ def scan_revit_assemblies(doc):
     all_views = DB.FilteredElementCollector(doc).OfClass(DB.View).WhereElementIsNotElementType().ToElements()
 
     asm_views_map = {}
-    asm_sheet_map = {}
+    asm_sheets_map = {}
     for v in all_views:
         try:
             aid = getattr(v, "AssociatedAssemblyInstanceId", None)
@@ -125,7 +125,9 @@ def scan_revit_assemblies(doc):
             if aid and aid != DB.ElementId.InvalidElementId:
                 aid_val = aid.IntegerValue
                 if isinstance(v, DB.ViewSheet):
-                    asm_sheet_map[aid_val] = v
+                    if aid_val not in asm_sheets_map:
+                        asm_sheets_map[aid_val] = []
+                    asm_sheets_map[aid_val].append(v)
                 else:
                     if aid_val not in asm_views_map:
                         asm_views_map[aid_val] = []
@@ -139,7 +141,8 @@ def scan_revit_assemblies(doc):
         asm_type = doc.GetElement(asm.GetTypeId())
         asm_name = get_type_name(asm_type) or (get_type_name(asm) or "")
 
-        sheet = asm_sheet_map.get(aid_val, None)
+        sheets = sorted(asm_sheets_map.get(aid_val, []), key=lambda s: getattr(s, "SheetNumber", "") or "")
+        sheet = sheets[0] if sheets else None
         views = asm_views_map.get(aid_val, [])
 
         walls = []
@@ -163,12 +166,28 @@ def scan_revit_assemblies(doc):
             'asm_name': asm_name,
             'inst_mark': inst_mark,
             'sheet': sheet,
+            'sheets': sheets,
             'views': views,
             'walls': walls,
             'wall_marks': wall_marks
         })
 
     return asm_data_list
+
+
+def compute_target_sheet_number(orig_snum, old_name, new_name, sheet_mode_direct, sheet_idx=0, total_sheets=1):
+    """Tính SheetNumber mới cho cả trường hợp 1 Sheet hoặc nhiều Sheet (.1, .2)."""
+    if not orig_snum:
+        if total_sheets >= 2:
+            return u"{}.{}".format(new_name, sheet_idx + 1)
+        return new_name
+    if old_name and old_name in orig_snum:
+        return orig_snum.replace(old_name, new_name)
+    if sheet_mode_direct:
+        if total_sheets >= 2:
+            return u"{}.{}".format(new_name, sheet_idx + 1)
+        return new_name
+    return new_name
 
 
 # --- Row Model for ListView Data Binding ---
@@ -184,14 +203,16 @@ class RenameRowModel(INotifyPropertyChanged):
 
         if matched_data:
             self.CurrentAssemblyName = matched_data['asm_name']
-            sheet = matched_data['sheet']
-            self.OriginalSheetNumber = sheet.SheetNumber if sheet else u""
-            self.OriginalSheetName = sheet.Name if sheet else u""
+            sheets = matched_data.get('sheets') or ([matched_data['sheet']] if matched_data.get('sheet') else [])
+            self.OriginalSheetNumbers = [s.SheetNumber for s in sheets if s]
+            self.OriginalSheetNumber = u", ".join(self.OriginalSheetNumbers)
+            self.OriginalSheetName = sheets[0].Name if sheets else u""
             self.WallMarks = list(matched_data['wall_marks'])
-            self.HasSheet = (sheet is not None)
+            self.HasSheet = (len(sheets) > 0)
             self.HasWalls = (len(matched_data['walls']) > 0)
         else:
             self.CurrentAssemblyName = u"—"
+            self.OriginalSheetNumbers = []
             self.OriginalSheetNumber = u""
             self.OriginalSheetName = u""
             self.WallMarks = []
@@ -269,11 +290,13 @@ class RenameRowModel(INotifyPropertyChanged):
 
         # Sheet preview
         if self.HasSheet:
-            if sheet_mode_direct:
-                new_sheet_no = self.NewName
-            else:
-                new_sheet_no = self.OriginalSheetNumber.replace(self.OldName, self.NewName) if self.OldName in self.OriginalSheetNumber else self.NewName
-            self.SheetChangePreview = u"{} → {}".format(self.OriginalSheetNumber, new_sheet_no)
+            orig_list = getattr(self, "OriginalSheetNumbers", []) or ([self.OriginalSheetNumber] if self.OriginalSheetNumber else [])
+            total_sh = len(orig_list)
+            new_snums = [
+                compute_target_sheet_number(snum, self.OldName, self.NewName, sheet_mode_direct, idx, total_sh)
+                for idx, snum in enumerate(orig_list)
+            ]
+            self.SheetChangePreview = u"{} → {}".format(self.OriginalSheetNumber, u", ".join(new_snums))
         else:
             self.SheetChangePreview = u"(Chưa có Sheet)"
 
@@ -431,10 +454,13 @@ class RenamePanelsWindow(forms.WPFWindow):
                 if wm.strip().lower() == norm_target:
                     return a
 
-        # Priority 3: Sheet Number
+        # Priority 3: Sheet Number (hỗ trợ cả trường hợp nhiều Sheet .1, .2)
         for a in self.revit_assemblies:
-            if a['sheet'] and a['sheet'].SheetNumber.strip().lower() == norm_target:
-                return a
+            sheets = a.get('sheets') or ([a['sheet']] if a.get('sheet') else [])
+            for sh in sheets:
+                snum_low = sh.SheetNumber.strip().lower()
+                if snum_low == norm_target or snum_low.startswith(norm_target + "."):
+                    return a
 
         # Priority 4: Assembly Instance Mark
         for a in self.revit_assemblies:
@@ -547,12 +573,14 @@ class RenamePanelsWindow(forms.WPFWindow):
             # --- PASS 1: Đổi sang tên tạm thời để triệt tiêu xung đột trùng Sheet Number & AssemblyType ---
             for idx, item in enumerate(items_to_rename):
                 data = item.MatchedData
-                # Temp sheet number
-                if rename_sheet and data['sheet']:
-                    try:
-                        data['sheet'].SheetNumber = "__TMP_S_{}_{}__".format(tmp_guid, idx)
-                    except Exception:
-                        pass
+                sheets = data.get('sheets') or ([data['sheet']] if data.get('sheet') else [])
+                # Temp sheet number cho tất cả các Sheet của Assembly
+                if rename_sheet and sheets:
+                    for s_idx, sh in enumerate(sheets):
+                        try:
+                            sh.SheetNumber = "__TMP_S_{}_{}_{}__".format(tmp_guid, idx, s_idx)
+                        except Exception:
+                            pass
 
                 # Temp assembly type name
                 if rename_asm and data['asm_type']:
@@ -572,6 +600,8 @@ class RenamePanelsWindow(forms.WPFWindow):
                 old_n = item.OldName
                 new_n = item.NewName
                 has_err = False
+                sheets = data.get('sheets') or ([data['sheet']] if data.get('sheet') else [])
+                orig_snums = getattr(item, "OriginalSheetNumbers", []) or ([item.OriginalSheetNumber] if item.OriginalSheetNumber else [])
 
                 # 1. Assembly Type & Instance Mark
                 if rename_asm and data['asm_type']:
@@ -587,26 +617,31 @@ class RenamePanelsWindow(forms.WPFWindow):
                     except Exception:
                         pass
 
-                # 2. Sheet Number
-                if rename_sheet and data['sheet']:
-                    try:
-                        if sheet_mode_direct:
-                            target_sheet_no = new_n
-                        else:
-                            target_sheet_no = item.OriginalSheetNumber.replace(old_n, new_n) if old_n in item.OriginalSheetNumber else new_n
-                        data['sheet'].SheetNumber = target_sheet_no
-                    except Exception as ex:
-                        has_err = True
-                        errors.append(u"Lỗi đổi SheetNumber {}: {}".format(new_n, str(ex)))
+                # 2. Sheet Number (Hỗ trợ 1 hoặc nhiều Sheet .1, .2)
+                applied_snums = []
+                if rename_sheet and sheets:
+                    total_sh = len(sheets)
+                    for s_idx, sh in enumerate(sheets):
+                        orig_sn = orig_snums[s_idx] if s_idx < len(orig_snums) else sh.SheetNumber
+                        target_sheet_no = compute_target_sheet_number(
+                            orig_sn, old_n, new_n, sheet_mode_direct, s_idx, total_sh
+                        )
+                        try:
+                            sh.SheetNumber = target_sheet_no
+                            applied_snums.append(target_sheet_no)
+                        except Exception as ex:
+                            has_err = True
+                            errors.append(u"Lỗi đổi SheetNumber {}: {}".format(target_sheet_no, str(ex)))
 
                 # 3. Sheet Name
-                if rename_sheet_name and data['sheet']:
-                    try:
-                        s_name = data['sheet'].Name
-                        if old_n in s_name:
-                            data['sheet'].Name = s_name.replace(old_n, new_n)
-                    except Exception:
-                        pass
+                if rename_sheet_name and sheets:
+                    for sh in sheets:
+                        try:
+                            s_name = sh.Name
+                            if old_n in s_name:
+                                sh.Name = s_name.replace(old_n, new_n)
+                        except Exception:
+                            pass
 
                 # 4. Wall Mark
                 if rename_wall_mark and data['walls']:
@@ -638,14 +673,16 @@ class RenamePanelsWindow(forms.WPFWindow):
                     item.IsChecked = False
                     item.Notes = u"Đã cập nhật theo " + new_n
                     item.CurrentAssemblyName = new_n
-                    if data['sheet']:
-                        item.OriginalSheetNumber = new_n if sheet_mode_direct else item.OriginalSheetNumber.replace(old_n, new_n)
+                    if applied_snums:
+                        item.OriginalSheetNumbers = list(applied_snums)
+                        item.OriginalSheetNumber = u", ".join(applied_snums)
                     item.WallMarks = [new_n]
-                    item.SheetChangePreview = u"Đã đổi thành " + new_n
+                    item.SheetChangePreview = u"Đã đổi thành " + (u", ".join(applied_snums) if applied_snums else new_n)
                     item.WallMarkChangePreview = u"Đã đổi thành " + new_n
 
-            t.Commit()
+            # Rule 7 GEMINI.md: Luôn gọi doc.Regenerate() TRƯỚC KHI t.Commit()!
             self.doc.Regenerate()
+            t.Commit()
 
             # Refresh canvas if possible
             try:
@@ -665,7 +702,11 @@ class RenamePanelsWindow(forms.WPFWindow):
             self.lblFooterStatus.Text = summary_msg
 
         except Exception as ex:
-            t.RollBack()
+            if t.HasStarted() and not t.HasEnded():
+                try:
+                    t.RollBack()
+                except Exception:
+                    pass
             print(traceback.format_exc())
             forms.alert(u"Lỗi trong quá trình Transaction đổi tên:\n" + str(ex), title="Lỗi Transaction")
             self.lblFooterStatus.Text = u"Đã Rollback do lỗi: " + str(ex)
