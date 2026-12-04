@@ -271,19 +271,23 @@ def stagger_single_dimension(doc, dim, settings):
 
     dir_down = dir_up.Negate()
 
-    # Tính khoảng cách dịch từ đường Dim (seg.Origin) xuống tâm chữ phía dưới (model feet)
+    # Tính khoảng cách dịch từ đường Dim (seg.Origin) xuống CHÂN DƯỚI của chữ (seg.TextPosition)
+    # Lưu ý quan trọng Revit API (GEMINI.md Lesson 26):
+    #   seg.TextPosition là điểm ĐÁY-GIỮA (Baseline) của chữ, KHÔNG PHẢI tâm chữ!
+    #   Ở mặc định: chân chữ ở +TextDist, thân chữ cao TextSize vươn lên đến +(TextDist + TextSize).
+    #   Do đó để ĐỈNH chữ nằm cách phía dưới đường Dim khoảng (TextDist + extra_gap),
+    #   thì CHÂN chữ (seg.TextPosition) phải đặt tại -(TextSize + TextDist + extra_gap).
     offset_mode = settings.get("offset_mode", "auto")
     extra_gap_ft = float(settings.get("extra_gap_mm", 0.5)) * MM_TO_FEET * view_scale
+    text_height_model_ft = text_size_paper_ft * view_scale
 
     if offset_mode == "custom":
+        # Người dùng nhập khoảng hở từ đường dim xuống ĐỈNH chữ hoặc tổng offset đáy chữ
         custom_paper_ft = max(0.5, float(settings.get("custom_offset_mm", 3.5))) * MM_TO_FEET
         down_dist_ft = custom_paper_ft * view_scale
     else:
-        if measured_d_up is not None and measured_d_up > 1e-4:
-            # Đối xứng gương qua đường Dim + khoảng tinh chỉnh nhẹ (extra_gap_ft) để thoát dấu gạch chéo tick mark
-            down_dist_ft = measured_d_up + extra_gap_ft
-        else:
-            down_dist_ft = (text_dist_paper_ft + 0.55 * text_size_paper_ft) * view_scale + extra_gap_ft
+        base_dist_ft = measured_d_up if (measured_d_up is not None and measured_d_up > 1e-4) else (text_dist_paper_ft * view_scale)
+        down_dist_ft = text_height_model_ft + base_dist_ft + extra_gap_ft
 
     # Bước 2: Xác định tập các chỉ số đoạn cần đẩy xuống dưới
     indices_to_drop = set()
