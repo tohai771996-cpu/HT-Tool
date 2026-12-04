@@ -1,0 +1,96 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Stagger Dim — Cài Đặt Offset Chữ Dimension"
+        Height="430" Width="470"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen"
+        Background="#F8FAFC"
+        FontFamily="Segoe UI">
+
+    <Window.Resources>
+        <ResourceDictionary>
+            <Color x:Key="pyRevitWindowForegroundColor">#0F172A</Color>
+            <SolidColorBrush x:Key="pyRevitWindowForegroundBrush" Color="#0F172A"/>
+            <Color x:Key="pyRevitWindowBackgroundColor">#F8FAFC</Color>
+            <SolidColorBrush x:Key="pyRevitWindowBackgroundBrush" Color="#F8FAFC"/>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- HEADER -->
+        <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,10">
+            <StackPanel>
+                <TextBlock Text="Stagger Dim — Xếp So Le Chữ Dimension" FontSize="15" FontWeight="Bold" Foreground="#0F172A"/>
+                <TextBlock x:Name="lblSelectionInfo" Text="Giữ Shift + Click để cấu hình • Click thường để chạy 1-Click tức thì"
+                           FontSize="11" Foreground="#64748B" Margin="0,3,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <!-- BODY OPTIONS -->
+        <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="14,12">
+            <StackPanel>
+                <TextBlock Text="1. Chế độ xử lý chuỗi Dimension" FontSize="12" FontWeight="Bold" Foreground="#1E293B" Margin="0,0,0,6"/>
+
+                <RadioButton x:Name="rbAlternateEven" Content="Xen kẽ đều bắt đầu từ số thứ 2 (2, 4, 6, 8...) — Khuyên dùng"
+                             IsChecked="True" FontSize="11.5" Foreground="#0F172A" Margin="4,0,0,5"/>
+                <RadioButton x:Name="rbAlternateOdd" Content="Xen kẽ đều bắt đầu từ số thứ 1 (1, 3, 5, 7...)"
+                             FontSize="11.5" Foreground="#0F172A" Margin="4,0,0,5"/>
+                <RadioButton x:Name="rbAutoOverlap" Content="Tự động chỉ đẩy các đoạn bị chồng chữ (Auto-Overlap)"
+                             FontSize="11.5" Foreground="#0F172A" Margin="4,0,0,5"/>
+                <RadioButton x:Name="rbReset" Content="Reset toàn bộ vị trí chữ về mặc định ban đầu"
+                             FontSize="11.5" Foreground="#DC2626" FontWeight="SemiBold" Margin="4,0,0,12"/>
+
+                <Separator Background="#E2E8F0" Margin="0,0,0,10"/>
+
+                <TextBlock Text="2. Khoảng cách đẩy xuống dưới đường Dim" FontSize="12" FontWeight="Bold" Foreground="#1E293B" Margin="0,0,0,6"/>
+
+                <RadioButton x:Name="rbOffsetAuto" Content="Tự động đối xứng chuẩn theo cỡ chữ &amp; tỷ lệ View (Scale)"
+                             IsChecked="True" FontSize="11.5" Foreground="#0F172A" Margin="4,0,0,6"/>
+
+                <StackPanel Orientation="Horizontal" Margin="4,0,0,10" VerticalAlignment="Center">
+                    <RadioButton x:Name="rbOffsetCustom" Content="Nhập khoảng cách thủ công trên giấy (mm):"
+                                 FontSize="11.5" Foreground="#0F172A" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBox x:Name="txtCustomOffsetMm" Text="3.5" Width="62" Height="24"
+                             VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
+                             FontSize="11.5" BorderBrush="#CBD5E1"/>
+                    <TextBlock Text="mm" FontSize="11" Foreground="#64748B" VerticalAlignment="Center" Margin="5,0,0,0"/>
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Margin="4,0,0,10" VerticalAlignment="Center">
+                    <TextBlock Text="Đẩy thêm tinh chỉnh (Auto extra, mm trên giấy):" FontSize="11" Foreground="#475569" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBox x:Name="txtExtraGapMm" Text="0.5" Width="54" Height="22"
+                             VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
+                             FontSize="11" BorderBrush="#CBD5E1"/>
+                </StackPanel>
+
+                <CheckBox x:Name="chkDisableLeader" Content="Tự động tắt đường dẫn Leader khi đẩy chữ xuống dưới"
+                          IsChecked="True" FontSize="11.5" Foreground="#0F172A" Margin="4,0,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <!-- FOOTER BUTTONS -->
+        <Grid Grid.Row="2" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <Button x:Name="btnSaveOnly" Grid.Column="0" Content="Lưu Cài Đặt" Width="95" Height="32" FontSize="11.5"
+                    Background="#F1F5F9" Foreground="#334155" BorderBrush="#CBD5E1"/>
+
+            <Button x:Name="btnCancel" Grid.Column="2" Content="Hủy" Width="75" Height="32" FontSize="11.5"
+                    Background="#F8FAFC" Foreground="#64748B" BorderBrush="#CBD5E1" Margin="0,0,8,0"/>
+
+            <Button x:Name="btnRun" Grid.Column="3" Content="Lưu &amp; Thực Hiện" Width="130" Height="32" FontSize="11.5" FontWeight="Bold"
+                    Background="#7C3AED" Foreground="#FFFFFF" BorderBrush="#6D28D9"/>
+        </Grid>
+    </Grid>
+</Window>

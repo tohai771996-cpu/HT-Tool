@@ -1,0 +1,10 @@
+title:
+  en_us: |-
+    Stagger
+    Dim
+tooltip:
+  en_us: |-
+    Tự động đẩy so le (offset xuống dưới) các con số Dim bị chồng chữ, bắt đầu từ số thứ 2 (2, 4, 6...).
+    • Click thường: Chọn sẵn Dim hoặc quét chọn chuỗi Dim để chạy ngay 1-Click.
+    • Shift + Click: Mở bảng cài đặt chế độ (Xen kẽ / Auto-Overlap / Reset), khoảng cách Offset và tắt/bật Leader.
+author: "Hai To"
