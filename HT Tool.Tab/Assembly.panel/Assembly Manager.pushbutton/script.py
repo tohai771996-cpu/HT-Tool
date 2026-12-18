@@ -11,6 +11,8 @@ import codecs
 import re
 import types
 
+import os
+import sys
 import clr
 clr.AddReference('RevitAPI')
 clr.AddReference('RevitAPIUI')
@@ -24,6 +26,19 @@ from System.Collections.Generic import List
 import System
 
 from pyrevit import revit, forms
+
+_ASM_SHARED_UI_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "shared_ui")
+if _ASM_SHARED_UI_DIR not in sys.path:
+    sys.path.insert(0, _ASM_SHARED_UI_DIR)
+import drawing_register_core as DRC
+try:
+    reload(DRC)
+except Exception:
+    try:
+        import imp
+        DRC = imp.reload(DRC)
+    except Exception:
+        pass
 
 # --- Safeguard pyRevit v7.0 contrast engine on unpatched workstations (Rule 10) ---
 try:
@@ -575,24 +590,28 @@ class SheetCloudAuditRow(object):
         else:
             self.CloudCountDisplay = u"0"
 
-        # Tập hợp các Revision từ Cloud trên Sheet này
+        # Tập hợp các Revision từ Cloud trên Sheet này (mới nhất -> cũ nhất theo SequenceNumber)
         rev_counts = {}
         rev_order = []
         rev_labels_map = {}
+        rev_seq_map = {}
         for c in self.cloud_items:
             rid = c["rev_id_int"]
             if rid not in rev_counts:
                 rev_counts[rid] = 0
                 rev_order.append(rid)
                 rev_labels_map[rid] = c["rev_short_label"]
+                r_info = c.get("rev_info") or {}
+                rev_seq_map[rid] = r_info.get("seq", 0)
             rev_counts[rid] += 1
 
+        rev_order_desc = sorted(rev_order, key=lambda rid: rev_seq_map.get(rid, 0), reverse=True)
         self.cloud_rev_ids = set(rev_order)
         self.IsMultiRevCloud = (len(self.cloud_rev_ids) >= 2)
 
-        if rev_order:
+        if rev_order_desc:
             parts = []
-            for rid in rev_order:
+            for rid in rev_order_desc:
                 cnt = rev_counts[rid]
                 lbl = rev_labels_map[rid]
                 parts.append(u"{} ({})".format(lbl, cnt))
@@ -600,11 +619,16 @@ class SheetCloudAuditRow(object):
         else:
             self.CloudRevisionsDisplay = u"—"
 
-        # Tập hợp các Revision tick tay (AdditionalRevisionIds) nhưng không có Cloud nào
+        # Tập hợp các Revision tick tay (AdditionalRevisionIds) nhưng không có Cloud nào (mới nhất -> cũ nhất)
         self.manual_rev_ids = set(r["id"] for r in self.manual_only_rev_infos)
         self.HasManualNoCloud = (len(self.manual_rev_ids) > 0)
         if self.manual_only_rev_infos:
-            m_parts = [r["short_label"] for r in self.manual_only_rev_infos]
+            sorted_manual_revs = sorted(
+                self.manual_only_rev_infos,
+                key=lambda r: r.get("seq", 0),
+                reverse=True,
+            )
+            m_parts = [r["short_label"] for r in sorted_manual_revs]
             self.ManualRevisionsDisplay = u"⚠️ " + u", ".join(m_parts)
         else:
             self.ManualRevisionsDisplay = u"—"
@@ -1117,7 +1141,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         cleaned = re.sub(r'[\\:\{\}\[\]\|;<>?\´`~*]', '_', raw_name.strip())
         return cleaned if cleaned else "Assembly"
 
-    def __init__(self, xaml_str, all_rows, handler, ext_event, row_cls, project_revisions=None, cloud_audit_data=None):
+    def __init__(self, xaml_str, all_rows, handler, ext_event, row_cls, project_revisions=None, cloud_audit_data=None, register_data=None):
         forms.WPFWindow.__init__(self, xaml_str, literal_string=True)
         self.handler = handler
         self.ext_event = ext_event
@@ -1142,6 +1166,24 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.cloud_sheet_rows = list(self.cloud_audit_data.get("sheet_rows", []))
         self.cloud_detail_rows = list(self.cloud_audit_data.get("cloud_rows", []))
         self.displayed_cloud_rows = []
+
+        if register_data is None:
+            from pyrevit import revit
+            self.register_data = DRC.collect_drawing_register_data(revit.doc, sort_assembly_by_name=True) if revit.doc else {
+                "rows": [], "revisions": [], "groups": [], "total_sheets": 0,
+                "normal_sheets": 0, "assembly_sheets": 0, "active_rev_count": 0,
+                "proj_name": u"PROJECT", "proj_number": u""
+            }
+        else:
+            self.register_data = register_data
+
+        self.reg_all_rows = list(self.register_data.get("rows", []))
+        self.reg_revisions = list(self.register_data.get("revisions", []))
+        self.reg_groups = list(self.register_data.get("groups", []))
+        self.reg_proj_name = self.register_data.get("proj_name", u"PROJECT")
+        self.reg_proj_number = self.register_data.get("proj_number", u"")
+        self.reg_displayed_rows = list(self.reg_all_rows)
+        self._suppress_reg_filter = False
         
         self.lvAssemblies.ItemsSource = self.displayed_rows
 
@@ -1204,6 +1246,9 @@ class AssemblyManagerWindow(forms.WPFWindow):
 
         # Khởi tạo & Gắn Events Tab 2 (Revision Clouds)
         self.init_cloud_tab(preselected_cloud=preselected_cloud)
+
+        # Khởi tạo & Gắn Events Tab 3 (Sổ Bản Vẽ - Drawing Register)
+        self.init_register_tab()
 
     def on_window_closed(self, sender, args):
         try:
@@ -1352,6 +1397,16 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.lvAssemblies.Items.Refresh()
         self.update_checked_count()
 
+    def _collect_register_data(self, doc):
+        sort_by_name = True
+        try:
+            chk = getattr(self, "chkRegSortAsmByName", None)
+            if chk is not None:
+                sort_by_name = bool(chk.IsChecked)
+        except Exception:
+            pass
+        return DRC.collect_drawing_register_data(doc, sort_assembly_by_name=sort_by_name)
+
     def on_refresh(self, sender, args):
         win_self = self
         def do_refresh(uiapp):
@@ -1361,11 +1416,12 @@ class AssemblyManagerWindow(forms.WPFWindow):
             new_rows = win_self.row_cls.collect_assembly_rows(doc)
             new_revs = win_self.row_cls.collect_project_revisions(doc)
             new_cloud_data = RevisionCloudAuditEngine.collect_audit_data(doc, new_revs)
-            win_self.safe_ui_invoke(lambda: win_self.post_refresh_done(new_rows, new_revs, new_cloud_data))
+            new_reg_data = win_self._collect_register_data(doc)
+            win_self.safe_ui_invoke(lambda: win_self.post_refresh_done(new_rows, new_revs, new_cloud_data, new_reg_data))
 
-        self.run_in_revit(do_refresh, "Refresh Assemblies and Revision Clouds")
+        self.run_in_revit(do_refresh, "Refresh Assemblies, Revision Clouds and Drawing Register")
 
-    def post_refresh_done(self, new_rows, new_revs=None, new_cloud_data=None):
+    def post_refresh_done(self, new_rows, new_revs=None, new_cloud_data=None, new_reg_data=None):
         prev_checked_ids = set(r.ElementId.IntegerValue for r in self.all_rows if getattr(r, 'IsChecked', False))
         if prev_checked_ids:
             for r in new_rows:
@@ -1377,6 +1433,8 @@ class AssemblyManagerWindow(forms.WPFWindow):
             self.populate_revision_combo()
         if new_cloud_data is not None:
             self.apply_new_cloud_audit_data(new_cloud_data)
+        if new_reg_data is not None:
+            self.apply_new_register_data(new_reg_data)
         self.on_filter_changed(None, None)
         self.update_kpi()
 
@@ -1558,7 +1616,11 @@ class AssemblyManagerWindow(forms.WPFWindow):
                     t.RollBack()
                 raise ex
 
-            win_self.safe_ui_invoke(lambda: win_self.post_renumber_done(updated_asm_count, updated_sheet_count, updated_view_count))
+            new_reg_data = win_self._collect_register_data(doc)
+            win_self.safe_ui_invoke(lambda: (
+                win_self.apply_new_register_data(new_reg_data),
+                win_self.post_renumber_done(updated_asm_count, updated_sheet_count, updated_view_count)
+            ))
 
         self.run_in_revit(do_renumber, "Renumber Assemblies, Sheets and Views")
 
@@ -1642,7 +1704,11 @@ class AssemblyManagerWindow(forms.WPFWindow):
                     t.RollBack()
                 raise ex
 
-            win_self.safe_ui_invoke(lambda: win_self.post_issue_done(target_issue, len(tb_plan), updated_count))
+            new_reg_data = win_self._collect_register_data(doc)
+            win_self.safe_ui_invoke(lambda: (
+                win_self.apply_new_register_data(new_reg_data),
+                win_self.post_issue_done(target_issue, len(tb_plan), updated_count)
+            ))
 
         self.run_in_revit(do_set_issue, "Batch Set TitleBlock Issue Status")
 
@@ -1746,7 +1812,11 @@ class AssemblyManagerWindow(forms.WPFWindow):
                 raise ex
 
             updated_revs = win_self.row_cls.collect_project_revisions(doc)
-            win_self.safe_ui_invoke(lambda: win_self.post_create_rev_done(updated_revs, new_id))
+            new_reg_data = win_self._collect_register_data(doc)
+            win_self.safe_ui_invoke(lambda: (
+                win_self.apply_new_register_data(new_reg_data),
+                win_self.post_create_rev_done(updated_revs, new_id)
+            ))
 
         self.run_in_revit(do_create_rev, "Create Project Revision")
 
@@ -1879,7 +1949,11 @@ class AssemblyManagerWindow(forms.WPFWindow):
                     t.RollBack()
                 raise ex
 
-            win_self.safe_ui_invoke(lambda: win_self.post_set_revision_done(rev_num_str, len(sheet_plan), updated_count))
+            new_reg_data = win_self._collect_register_data(doc)
+            win_self.safe_ui_invoke(lambda: (
+                win_self.apply_new_register_data(new_reg_data),
+                win_self.post_set_revision_done(rev_num_str, len(sheet_plan), updated_count)
+            ))
 
         self.run_in_revit(do_set_revision, "Batch Set Revision on Sheets")
 
@@ -2028,12 +2102,20 @@ class AssemblyManagerWindow(forms.WPFWindow):
 
         today_str = datetime.datetime.now().strftime("%Y-%m-%d")
         default_name = "HT_{}_{}".format(stage_str, today_str)
+        prompt_text = u"Nhập tên Set In cho {} Sheet bản vẽ (thuộc {} Assembly được chọn)\n(Dùng cho lệnh Print Ctrl+P hoặc Export PDF / DWG):".format(
+            len(sheet_ids), len(checked_with_sheet)
+        )
+        self._create_print_set_from_sheet_ids(sheet_ids, default_name, prompt_text)
 
-        # 3. Hộp thoại hỏi tên Set In
+    def _create_print_set_from_sheet_ids(self, sheet_ids, default_name, prompt_text):
+        from pyrevit import forms
+        if not sheet_ids:
+            forms.alert(u"Không có Sheet hợp lệ nào để tạo Set In.", title=u"Thông báo")
+            return
+
+        # Hộp thoại hỏi tên Set In
         set_name = forms.ask_for_string(
-            prompt=u"Nhập tên Set In cho {} Sheet bản vẽ (thuộc {} Assembly được chọn)\n(Dùng cho lệnh Print Ctrl+P hoặc Export PDF / DWG):".format(
-                len(sheet_ids), len(checked_with_sheet)
-            ),
+            prompt=prompt_text,
             default=default_name,
             title=u"Tạo Set In (Sheet Set)"
         )
@@ -2584,9 +2666,13 @@ class AssemblyManagerWindow(forms.WPFWindow):
             new_rows = win_self.row_cls.collect_assembly_rows(doc)
             new_revs = win_self.row_cls.collect_project_revisions(doc)
             new_cloud_data = RevisionCloudAuditEngine.collect_audit_data(doc, new_revs)
-            win_self.safe_ui_invoke(lambda: win_self.post_cloud_mutation_done(
-                new_rows, new_revs, new_cloud_data,
-                u"Đã chuyển thành công {} đám mây Revision Cloud sang '{}'!".format(updated_cnt, target_rev_label)
+            new_reg_data = win_self._collect_register_data(doc)
+            win_self.safe_ui_invoke(lambda: (
+                win_self.apply_new_register_data(new_reg_data),
+                win_self.post_cloud_mutation_done(
+                    new_rows, new_revs, new_cloud_data,
+                    u"Đã chuyển thành công {} đám mây Revision Cloud sang '{}'!".format(updated_cnt, target_rev_label)
+                )
             ))
 
         self.run_in_revit(do_reassign_cloud_rev, "Batch Reassign Revision Clouds")
@@ -2673,9 +2759,13 @@ class AssemblyManagerWindow(forms.WPFWindow):
             new_rows = win_self.row_cls.collect_assembly_rows(doc)
             new_revs = win_self.row_cls.collect_project_revisions(doc)
             new_cloud_data = RevisionCloudAuditEngine.collect_audit_data(doc, new_revs)
-            win_self.safe_ui_invoke(lambda: win_self.post_cloud_mutation_done(
-                new_rows, new_revs, new_cloud_data,
-                u"Đã dọn sạch các đợt Revision tick tay không có Cloud trên {} Sheet!".format(cleaned_sheets)
+            new_reg_data = win_self._collect_register_data(doc)
+            win_self.safe_ui_invoke(lambda: (
+                win_self.apply_new_register_data(new_reg_data),
+                win_self.post_cloud_mutation_done(
+                    new_rows, new_revs, new_cloud_data,
+                    u"Đã dọn sạch các đợt Revision tick tay không có Cloud trên {} Sheet!".format(cleaned_sheets)
+                )
             ))
 
         self.run_in_revit(do_clean_manual_revs, "Clean Up Manual Revisions Without Clouds")
@@ -2736,9 +2826,13 @@ class AssemblyManagerWindow(forms.WPFWindow):
             new_rows = win_self.row_cls.collect_assembly_rows(doc)
             new_revs = win_self.row_cls.collect_project_revisions(doc)
             new_cloud_data = RevisionCloudAuditEngine.collect_audit_data(doc, new_revs)
-            win_self.safe_ui_invoke(lambda: win_self.post_cloud_mutation_done(
-                new_rows, new_revs, new_cloud_data,
-                u"Đã xóa thành công {} đám mây Revision Cloud!".format(deleted_cnt)
+            new_reg_data = win_self._collect_register_data(doc)
+            win_self.safe_ui_invoke(lambda: (
+                win_self.apply_new_register_data(new_reg_data),
+                win_self.post_cloud_mutation_done(
+                    new_rows, new_revs, new_cloud_data,
+                    u"Đã xóa thành công {} đám mây Revision Cloud!".format(deleted_cnt)
+                )
             ))
 
         self.run_in_revit(do_delete_clouds, "Batch Delete Revision Clouds")
@@ -2915,6 +3009,439 @@ class AssemblyManagerWindow(forms.WPFWindow):
         except Exception as ex:
             forms.alert(u"Lỗi khi ghi file CSV:\n{}".format(ex), title=u"Lỗi Xuất File")
 
+    # ==========================================================================
+    # TAB 3: SỔ BẢN VẼ (DRAWING REGISTER) CONTROLLERS & EVENTS
+    # ==========================================================================
+
+    def init_register_tab(self):
+        if not hasattr(self, "lvDrawingRegister") or self.lvDrawingRegister is None:
+            return
+
+        self.txtRegSearch.TextChanged += self.on_reg_filter_changed
+        self.cboRegKindFilter.SelectionChanged += self.on_reg_filter_changed
+        self.cboRegGroupFilter.SelectionChanged += self.on_reg_filter_changed
+        self.cboRegIssueFilter.SelectionChanged += self.on_reg_filter_changed
+        self.cboRegRevFilter.SelectionChanged += self.on_reg_filter_changed
+        self.chkRegSortAsmByName.Checked += self.on_reg_filter_changed
+        self.chkRegSortAsmByName.Unchecked += self.on_reg_filter_changed
+
+        self.btnRegSelectAll.Click += self.on_reg_select_all
+        self.btnRegDeselectAll.Click += self.on_reg_deselect_all
+        self.btnRegRefresh.Click += self.on_refresh
+
+        self.btnRegExportExcel.Click += self.on_reg_export_excel
+        self.btnRegExportCsv.Click += self.on_reg_export_csv
+        self.btnRegCreatePrintSet.Click += self.on_reg_create_print_set
+        self.btnRegOpenSheet.Click += self.on_reg_open_sheet
+        self.btnRegClose.Click += self.on_close
+
+        self.lvDrawingRegister.PreviewKeyDown += self.on_reg_keydown
+        self.lvDrawingRegister.MouseDoubleClick += self.on_reg_double_click
+
+        try:
+            import System.Windows as SW
+            import System.Windows.Controls as Controls
+            self.lvDrawingRegister.AddHandler(
+                Controls.CheckBox.CheckedEvent,
+                SW.RoutedEventHandler(self.on_reg_checkbox_changed)
+            )
+            self.lvDrawingRegister.AddHandler(
+                Controls.CheckBox.UncheckedEvent,
+                SW.RoutedEventHandler(self.on_reg_checkbox_changed)
+            )
+        except Exception:
+            pass
+
+        self.populate_register_combos()
+        self.on_reg_filter_changed(None, None)
+        self.update_register_kpi()
+
+    def apply_new_register_data(self, reg_data):
+        if not reg_data:
+            return
+        prev_checked = set(
+            r.sheet_id_int for r in self.reg_all_rows if getattr(r, "IsChecked", False)
+        )
+        self.register_data = reg_data
+        self.reg_all_rows = list(reg_data.get("rows", []))
+        self.reg_revisions = list(reg_data.get("revisions", []))
+        self.reg_groups = list(reg_data.get("groups", []))
+        self.reg_proj_name = reg_data.get("proj_name", u"PROJECT")
+        self.reg_proj_number = reg_data.get("proj_number", u"")
+
+        if prev_checked:
+            for r in self.reg_all_rows:
+                if r.sheet_id_int in prev_checked:
+                    r.IsChecked = True
+
+        self.populate_register_combos()
+        self.on_reg_filter_changed(None, None)
+        self.update_register_kpi()
+
+    def populate_register_combos(self):
+        import System.Windows.Controls as Controls
+        self._suppress_reg_filter = True
+        try:
+            prev_grp = None
+            if hasattr(self, "cboRegGroupFilter") and self.cboRegGroupFilter.SelectedItem is not None:
+                prev_grp = getattr(self.cboRegGroupFilter.SelectedItem, "Tag", None)
+
+            self.cboRegGroupFilter.Items.Clear()
+            all_grp_item = Controls.ComboBoxItem()
+            all_grp_item.Content = u"Tất cả Nhóm / Tầng"
+            all_grp_item.Tag = None
+            self.cboRegGroupFilter.Items.Add(all_grp_item)
+            sel_grp_idx = 0
+            for idx, grp in enumerate(self.reg_groups):
+                it = Controls.ComboBoxItem()
+                it.Content = grp
+                it.Tag = grp
+                self.cboRegGroupFilter.Items.Add(it)
+                if prev_grp and grp == prev_grp:
+                    sel_grp_idx = idx + 1
+            self.cboRegGroupFilter.SelectedIndex = sel_grp_idx
+
+            prev_rev_id = None
+            if hasattr(self, "cboRegRevFilter") and self.cboRegRevFilter.SelectedItem is not None:
+                prev_rev_id = getattr(self.cboRegRevFilter.SelectedItem, "Tag", None)
+
+            self.cboRegRevFilter.Items.Clear()
+            all_rev_item = Controls.ComboBoxItem()
+            all_rev_item.Content = u"Tất cả đợt Revision"
+            all_rev_item.Tag = None
+            self.cboRegRevFilter.Items.Add(all_rev_item)
+            sel_rev_idx = 0
+            add_idx = 1
+            for rev in sorted(self.reg_revisions, key=lambda x: x.get("seq", 0), reverse=True):
+                it = Controls.ComboBoxItem()
+                it.Content = rev.get("combo_label") or u"Seq {:02d}".format(rev.get("seq", 0))
+                it.Tag = rev.get("id_int")
+                self.cboRegRevFilter.Items.Add(it)
+                if prev_rev_id is not None and rev.get("id_int") == prev_rev_id:
+                    sel_rev_idx = add_idx
+                add_idx += 1
+            self.cboRegRevFilter.SelectedIndex = sel_rev_idx
+        finally:
+            self._suppress_reg_filter = False
+
+    def update_register_kpi(self):
+        try:
+            self.lblRegKpiTotal.Text = str(self.register_data.get("total_sheets", len(self.reg_all_rows)))
+            self.lblRegKpiNormal.Text = str(self.register_data.get("normal_sheets", 0))
+            self.lblRegKpiAsm.Text = str(self.register_data.get("assembly_sheets", 0))
+            self.lblRegKpiRevCount.Text = str(self.register_data.get("active_rev_count", 0))
+        except Exception:
+            pass
+        self.update_register_checked_count()
+
+    def update_register_checked_count(self):
+        try:
+            total_checked = sum(1 for r in self.reg_all_rows if getattr(r, "IsChecked", False))
+            disp_checked = sum(1 for r in self.reg_displayed_rows if getattr(r, "IsChecked", False))
+            disp_total = len(self.reg_displayed_rows)
+            if hasattr(self, "lblRegKpiChecked") and self.lblRegKpiChecked:
+                self.lblRegKpiChecked.Text = str(total_checked)
+            if hasattr(self, "lblRegSelectedCount") and self.lblRegSelectedCount:
+                self.lblRegSelectedCount.Text = u"{} / {}".format(disp_checked, disp_total)
+        except Exception:
+            pass
+
+    def on_reg_filter_changed(self, sender, args):
+        if getattr(self, "_suppress_reg_filter", False):
+            return
+
+        q = self.txtRegSearch.Text if hasattr(self, "txtRegSearch") else u""
+        kind_idx = self.cboRegKindFilter.SelectedIndex if hasattr(self, "cboRegKindFilter") else 0
+        kind_map = {0: "all", 1: "normal", 2: "assembly"}
+        kind_filter = kind_map.get(kind_idx, "all")
+
+        grp_filter = None
+        if hasattr(self, "cboRegGroupFilter") and self.cboRegGroupFilter.SelectedItem is not None:
+            grp_filter = getattr(self.cboRegGroupFilter.SelectedItem, "Tag", None)
+
+        issue_idx = self.cboRegIssueFilter.SelectedIndex if hasattr(self, "cboRegIssueFilter") else 0
+        issue_map = {0: "all", 1: u"IFC", 2: u"IFA", 3: u"PREPARATION", 4: "unmarked"}
+        issue_filter = issue_map.get(issue_idx, "all")
+
+        rev_id_filter = None
+        if hasattr(self, "cboRegRevFilter") and self.cboRegRevFilter.SelectedItem is not None:
+            rev_id_filter = getattr(self.cboRegRevFilter.SelectedItem, "Tag", None)
+
+        sort_by_name = True
+        try:
+            sort_by_name = bool(self.chkRegSortAsmByName.IsChecked)
+        except Exception:
+            pass
+
+        self.reg_displayed_rows = DRC.filter_register_rows(
+            self.reg_all_rows,
+            kind_filter=kind_filter,
+            group_filter=grp_filter,
+            issue_filter=issue_filter,
+            rev_id_int=rev_id_filter,
+            query=q,
+            sort_assembly_by_name=sort_by_name,
+        )
+        self.lvDrawingRegister.ItemsSource = self.reg_displayed_rows
+        self.lvDrawingRegister.Items.Refresh()
+        self.update_register_checked_count()
+
+    def on_reg_select_all(self, sender, args):
+        for r in self.reg_displayed_rows:
+            r.IsChecked = True
+        self.lvDrawingRegister.Items.Refresh()
+        self.update_register_checked_count()
+
+    def on_reg_deselect_all(self, sender, args):
+        for r in self.reg_displayed_rows:
+            r.IsChecked = False
+        self.lvDrawingRegister.Items.Refresh()
+        self.update_register_checked_count()
+
+    def on_reg_checkbox_changed(self, sender, args):
+        try:
+            cb = getattr(args, "Source", None)
+            if cb and hasattr(cb, "DataContext") and hasattr(cb, "IsChecked"):
+                row = cb.DataContext
+                if row and hasattr(row, "IsChecked"):
+                    row.IsChecked = bool(cb.IsChecked)
+        except Exception:
+            pass
+        self.update_register_checked_count()
+
+    def on_reg_keydown(self, sender, args):
+        try:
+            import System.Windows.Input as Input
+            if args.Key == Input.Key.Space:
+                sel_items = list(self.lvDrawingRegister.SelectedItems)
+                if sel_items:
+                    first_state = getattr(sel_items[0], "IsChecked", False)
+                    new_state = not first_state
+                    for item in sel_items:
+                        item.IsChecked = new_state
+                    self.lvDrawingRegister.Items.Refresh()
+                    self.update_register_checked_count()
+                    args.Handled = True
+        except Exception:
+            pass
+
+    def _get_reg_target_rows(self, fallback_to_selected=False, action_label=u"thực hiện"):
+        from pyrevit import forms
+        rows = [r for r in self.reg_displayed_rows if getattr(r, "IsChecked", False)]
+        if not rows and fallback_to_selected:
+            sel = list(self.lvDrawingRegister.SelectedItems) if hasattr(self, "lvDrawingRegister") else []
+            if sel:
+                rows = sel
+        if not rows:
+            hidden_cnt = sum(
+                1 for r in self.reg_all_rows
+                if getattr(r, "IsChecked", False) and r not in self.reg_displayed_rows
+            )
+            if hidden_cnt > 0:
+                forms.alert(
+                    u"Đang có {} Sheet đã tích chọn nhưng đang bị ẩn bởi bộ lọc hiện tại.\n"
+                    u"Hãy xóa bớt bộ lọc hoặc tích chọn trong danh sách đang hiển thị để {}.".format(hidden_cnt, action_label),
+                    title=u"Chưa có Sheet hiển thị được chọn"
+                )
+            else:
+                forms.alert(
+                    u"Vui lòng tích chọn ít nhất 1 Sheet trong Sổ Bản Vẽ để {}.".format(action_label),
+                    title=u"Thông báo"
+                )
+            return []
+        return rows
+
+    def on_reg_double_click(self, sender, args):
+        sel = self.lvDrawingRegister.SelectedItem if hasattr(self, "lvDrawingRegister") else None
+        if sel and getattr(sel, "sheet_id", None):
+            self._open_sheets_in_revit([sel.sheet_id])
+
+    def on_reg_open_sheet(self, sender, args):
+        from pyrevit import forms
+        rows = self._get_reg_target_rows(fallback_to_selected=True, action_label=u"mở bản vẽ")
+        if not rows:
+            return
+        sheet_ids = []
+        for r in rows:
+            if getattr(r, "sheet_id", None) and r.sheet_id not in sheet_ids:
+                sheet_ids.append(r.sheet_id)
+        if not sheet_ids:
+            return
+        if len(sheet_ids) > 10:
+            confirm = forms.alert(
+                u"Bạn đang chọn mở {} Sheet cùng lúc trong Revit.\nBạn có muốn tiếp tục?".format(len(sheet_ids)),
+                title=u"Xác nhận mở nhiều Sheet",
+                yes=True, no=True
+            )
+            if not confirm:
+                return
+        self._open_sheets_in_revit(sheet_ids)
+
+    def on_reg_create_print_set(self, sender, args):
+        import datetime
+        rows = self._get_reg_target_rows(fallback_to_selected=True, action_label=u"tạo Set In")
+        if not rows:
+            return
+        sheet_ids = []
+        for r in rows:
+            if getattr(r, "sheet_id", None) and r.sheet_id not in sheet_ids:
+                sheet_ids.append(r.sheet_id)
+
+        stages = set(r.IssueStatus for r in rows if r.IssueStatus and r.IssueStatus not in (u"—", u"Chưa tick"))
+        if len(stages) == 1:
+            stage_str = list(stages)[0]
+        elif u"IFC" in stages:
+            stage_str = u"IFC"
+        elif u"IFA" in stages:
+            stage_str = u"IFA"
+        elif u"PREPARATION" in stages:
+            stage_str = u"PREP"
+        else:
+            stage_str = u"REGISTER"
+
+        today_str = datetime.datetime.now().strftime("%Y-%m-%d")
+        default_name = u"HT_DR_{}_{}".format(stage_str, today_str)
+        prompt_text = u"Nhập tên Set In cho {} Sheet bản vẽ được chọn từ Sổ Bản Vẽ\n(Dùng cho lệnh Print Ctrl+P hoặc Export PDF / DWG):".format(
+            len(sheet_ids)
+        )
+        self._create_print_set_from_sheet_ids(sheet_ids, default_name, prompt_text)
+
+    def on_reg_export_csv(self, sender, args):
+        from pyrevit import forms
+        import datetime
+
+        rows = self._get_reg_target_rows(fallback_to_selected=False, action_label=u"xuất CSV")
+        if not rows:
+            return
+
+        drop_unused = True
+        try:
+            drop_unused = bool(self.chkRegDropEmptyRevs.IsChecked)
+        except Exception:
+            pass
+
+        sort_by_name = True
+        try:
+            sort_by_name = bool(self.chkRegSortAsmByName.IsChecked)
+        except Exception:
+            pass
+
+        ordered_rows = DRC.sort_sheet_items(rows, sort_assembly_by_name=sort_by_name)
+        export_revs = DRC.resolve_active_revisions(self.reg_revisions, ordered_rows, drop_unused=drop_unused)
+        if not export_revs:
+            export_revs = sorted(self.reg_revisions, key=lambda x: x.get("seq", 0))
+
+        base_tag = self.sanitize_name(self.reg_proj_number or self.reg_proj_name or u"Project")
+        default_fname = u"{}_Drawing_Register_{}.csv".format(base_tag, datetime.datetime.now().strftime("%Y%m%d_%H%M"))
+        save_path = forms.save_file(
+            file_ext="csv",
+            files_filter="CSV Excel UTF-8 (*.csv)|*.csv",
+            default_name=default_fname
+        )
+        if not save_path:
+            return
+
+        try:
+            DRC.export_drawing_register_csv(ordered_rows, export_revs, save_path)
+            forms.alert(
+                u"Đã xuất thành công {} Sheet ({} cột Revision) ra file CSV:\n{}".format(
+                    len(ordered_rows), len(export_revs), save_path
+                ),
+                title=u"Xuất CSV Thành Công"
+            )
+        except Exception as ex:
+            forms.alert(u"Lỗi khi xuất file CSV Drawing Register:\n{}".format(ex), title=u"Lỗi")
+
+    def on_reg_export_excel(self, sender, args):
+        from pyrevit import forms
+        import datetime
+
+        rows = self._get_reg_target_rows(fallback_to_selected=False, action_label=u"xuất Excel Drawing Register")
+        if not rows:
+            return
+
+        drop_unused = True
+        try:
+            drop_unused = bool(self.chkRegDropEmptyRevs.IsChecked)
+        except Exception:
+            pass
+
+        sort_by_name = True
+        try:
+            sort_by_name = bool(self.chkRegSortAsmByName.IsChecked)
+        except Exception:
+            pass
+
+        open_after = True
+        try:
+            open_after = bool(self.chkRegOpenAfterExport.IsChecked)
+        except Exception:
+            pass
+
+        ordered_rows = DRC.sort_sheet_items(rows, sort_assembly_by_name=sort_by_name)
+        export_revs = DRC.resolve_active_revisions(self.reg_revisions, ordered_rows, drop_unused=drop_unused)
+        if not export_revs:
+            forms.alert(
+                u"Dự án chưa có đợt Revision nào có Ngày phát hành (RevisionDate).\n"
+                u"Vui lòng nhập ngày Revision trong Revit (hoặc Tab 1 → Tạo Đợt Rev) trước khi xuất Excel chuẩn HPCE.",
+                title=u"Thiếu Ngày Revision"
+            )
+            return
+
+        base_tag = self.sanitize_name(self.reg_proj_number or self.reg_proj_name or u"Project")
+        default_fname = u"{}_Drawing_Issue_Register_{}.xlsx".format(
+            base_tag, datetime.datetime.now().strftime("%Y%m%d")
+        )
+        save_path = forms.save_file(
+            file_ext="xlsx",
+            files_filter="Excel Workbook (*.xlsx)|*.xlsx",
+            default_name=default_fname
+        )
+        if not save_path:
+            return
+
+        try:
+            import System.Windows.Input as Input
+            self.Cursor = Input.Cursors.Wait
+        except Exception:
+            pass
+
+        try:
+            DRC.export_drawing_register_xlsx(
+                ordered_rows,
+                export_revs,
+                save_path,
+                self.reg_proj_name,
+                self.reg_proj_number
+            )
+        except Exception as ex:
+            try:
+                self.Cursor = None
+            except Exception:
+                pass
+            forms.alert(u"Lỗi khi xuất Excel Drawing Register:\n{}".format(ex), title=u"Lỗi Xuất Excel")
+            return
+
+        try:
+            self.Cursor = None
+        except Exception:
+            pass
+
+        if open_after:
+            try:
+                import System.Diagnostics as Diag
+                Diag.Process.Start(save_path)
+            except Exception:
+                pass
+
+        forms.alert(
+            u"Đã xuất thành công Drawing Issue Register!\n\n"
+            u"• Số bản vẽ đã xuất: {} Sheet\n"
+            u"• Số cột Revision: {} đợt\n"
+            u"• Đường dẫn: {}".format(len(ordered_rows), len(export_revs), save_path),
+            title=u"Xuất Drawing Register Thành Công"
+        )
+
 # Lưu class Window vào cache bền vững
 _CACHE.AssemblyManagerWindow = AssemblyManagerWindow
 
@@ -2939,8 +3466,14 @@ def main():
     rows = AssemblyRowModel.collect_assembly_rows(doc)
     project_revisions = AssemblyRowModel.collect_project_revisions(doc)
     cloud_audit_data = RevisionCloudAuditEngine.collect_audit_data(doc, project_revisions)
+    register_data = DRC.collect_drawing_register_data(doc, sort_assembly_by_name=True)
 
-    if not rows and not cloud_audit_data.get("sheet_rows") and not cloud_audit_data.get("cloud_rows"):
+    if (
+        not rows
+        and not cloud_audit_data.get("sheet_rows")
+        and not cloud_audit_data.get("cloud_rows")
+        and not register_data.get("rows")
+    ):
         UI.TaskDialog.Show("Thông báo", "Không tìm thấy Assembly hay Sheet/Revision Cloud nào trong dự án hiện tại.")
         return
 
@@ -2960,7 +3493,7 @@ def main():
     _CACHE.ext_event = ext_event
 
     # 3. Mở cửa sổ Modeless (Chạy nền không chặn tương tác Revit)
-    window = AssemblyManagerWindow(xaml_str, rows, handler, ext_event, AssemblyRowModel, project_revisions, cloud_audit_data)
+    window = AssemblyManagerWindow(xaml_str, rows, handler, ext_event, AssemblyRowModel, project_revisions, cloud_audit_data, register_data=register_data)
     _CACHE.active_window = window
     window.Show()
 
