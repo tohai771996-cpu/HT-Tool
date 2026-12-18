@@ -1,0 +1,134 @@
+<Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Background="#F8FAFC"
+      FontFamily="Segoe UI">
+    <Grid Margin="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- HEADER -->
+        <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="6" Padding="8,6" Margin="0,0,0,6">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                    <TextBlock Text="Sheet Browser (HT)" FontSize="12.5" FontWeight="Bold" Foreground="#0F172A"/>
+                    <TextBlock x:Name="lblDocName" Text="Chưa có tài liệu Revit" FontSize="10.5" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+                <Button x:Name="btnRefresh" Grid.Column="1" Content="↻" ToolTip="Làm mới danh sách Sheet" Width="26" Height="26" Background="#F1F5F9" Foreground="#0F172A" BorderBrush="#CBD5E1" FontWeight="Bold" FontSize="13" VerticalAlignment="Center"/>
+            </Grid>
+        </Border>
+
+        <!-- SEARCH BOX -->
+        <Border Grid.Row="1" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="6,3" Margin="0,0,0,6">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="🔍" FontSize="11.5" Foreground="#64748B" VerticalAlignment="Center" Margin="2,0,6,0"/>
+                <Grid Grid.Column="1">
+                    <TextBlock x:Name="lblSearchHint" Text="Tìm số, tên Sheet hoặc Assembly..." FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                    <TextBox x:Name="txtSearch" FontSize="11.5" Foreground="#0F172A" Background="Transparent" BorderThickness="0" VerticalContentAlignment="Center" Padding="0,2"/>
+                </Grid>
+                <Button x:Name="btnClearSearch" Grid.Column="2" Content="✕" ToolTip="Xóa tìm kiếm" Width="20" Height="20" Background="Transparent" Foreground="#64748B" BorderThickness="0" FontSize="10.5" FontWeight="Bold" Visibility="Collapsed" VerticalAlignment="Center"/>
+            </Grid>
+        </Border>
+
+        <!-- FILTER BAR (ALL / NORMAL / ASSEMBLY) -->
+        <Grid Grid.Row="2" Margin="0,0,0,5">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="4"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="4"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <RadioButton x:Name="radFilterAll" Grid.Column="0" GroupName="SheetKindFilter" Content="Tất cả (0)" IsChecked="True" FontSize="10.5" FontWeight="SemiBold" Foreground="#0F172A" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+            <RadioButton x:Name="radFilterNormal" Grid.Column="2" GroupName="SheetKindFilter" Content="Thường (0)" FontSize="10.5" FontWeight="SemiBold" Foreground="#15803D" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+            <RadioButton x:Name="radFilterAssembly" Grid.Column="4" GroupName="SheetKindFilter" Content="Asm (0)" FontSize="10.5" FontWeight="SemiBold" Foreground="#1D4ED8" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+        </Grid>
+
+        <!-- SELECTION ASSEMBLY FILTER BAR -->
+        <Border Grid.Row="3" Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="1" CornerRadius="5" Padding="5,4" Margin="0,0,0,6">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <ToggleButton x:Name="tbtnSelectionFilter" Grid.Column="0" Content="🎯 Theo đang chọn (0)" ToolTip="Lọc Sheet của Assembly (hoặc cấu kiện thuộc Assembly) đang chọn trong Revit" Height="24" Background="#FFFFFF" Foreground="#1E40AF" BorderBrush="#93C5FD" FontSize="10.5" FontWeight="SemiBold" HorizontalContentAlignment="Left" Padding="7,0"/>
+                <CheckBox x:Name="chkAutoFollowSelection" Grid.Column="1" Content="Auto" ToolTip="Tự động lọc &amp; chọn sẵn Sheet mỗi khi bạn click Assembly/cấu kiện trong Revit" FontSize="10.5" FontWeight="SemiBold" Foreground="#0369A1" VerticalAlignment="Center" Margin="8,0,2,0"/>
+            </Grid>
+        </Border>
+
+        <!-- NOTICE BANNER -->
+        <Border x:Name="bdrNotice" Grid.Row="4" Background="#FFFBEB" BorderBrush="#F59E0B" BorderThickness="1" CornerRadius="5" Padding="7,5" Margin="0,0,0,6" Visibility="Collapsed">
+            <TextBlock x:Name="lblNotice" Text="" FontSize="10.5" Foreground="#92400E" TextWrapping="Wrap"/>
+        </Border>
+
+        <!-- SHEET LIST -->
+        <Border Grid.Row="5" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5">
+            <ListBox x:Name="lstSheets"
+                     BorderThickness="0"
+                     Background="Transparent"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     VirtualizingStackPanel.IsVirtualizing="True"
+                     VirtualizingStackPanel.VirtualizationMode="Recycling">
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        <Setter Property="Padding" Value="2,1"/>
+                        <Setter Property="Margin" Value="0,1"/>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Border Background="{Binding ItemBgBrush}" BorderBrush="{Binding ItemBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="6,4">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Grid Grid.Row="0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Background="{Binding BadgeBgBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,6,0" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding TypeLabel}" FontSize="9.5" FontWeight="Bold" Foreground="{Binding BadgeFgBrush}"/>
+                                    </Border>
+                                    <TextBlock Grid.Column="1" Text="{Binding SheetNumber}" FontSize="11.5" FontWeight="Bold" Foreground="#0F172A" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Grid.Column="2" Text="● Đang mở" FontSize="9.5" FontWeight="Bold" Foreground="#0284C7" Visibility="{Binding ActiveVisibility}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                </Grid>
+                                <TextBlock Grid.Row="1" Text="{Binding SheetName}" FontSize="11" Foreground="#334155" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                <TextBlock Grid.Row="2" Text="{Binding AssemblyLabel}" FontSize="9.5" Foreground="#64748B" TextTrimming="CharacterEllipsis" Visibility="{Binding AssemblyVisibility}" Margin="0,1,0,0"/>
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Border>
+
+        <!-- FOOTER -->
+        <Grid Grid.Row="6" Margin="0,5,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="lblStatus" Grid.Column="0" Text="Double-click vào Sheet để mở" FontSize="10.5" Foreground="#64748B" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Grid.Column="1" Text="Auto-Sync ●" FontSize="10" FontWeight="SemiBold" Foreground="#16A34A" VerticalAlignment="Center" Margin="6,0,0,0"/>
+        </Grid>
+    </Grid>
+</Page>

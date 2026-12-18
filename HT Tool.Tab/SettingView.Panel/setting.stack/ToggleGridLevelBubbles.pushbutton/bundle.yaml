@@ -1,3 +1,6 @@
 title: Bật Tắt Grid & Level
-tooltip: Bật/tắt ký hiệu đầu trục Lưới (Grid) và Cao độ (Level) độc lập trong View.
+tooltip: |
+  Bật/tắt ký hiệu đầu trục Grid và cao độ Level trực quan theo Hướng bản vẽ (Trái/Phải/Trên/Dưới) hoặc Quét Vùng Liên Tục.
+  - Không còn phụ thuộc chiều vẽ End0/End1.
+  - Hỗ trợ áp dụng nhanh cho toàn bộ Views trên Sheet đang mở hoặc danh sách Views tự chọn.
 author: "Hai To"

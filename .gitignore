@@ -24,4 +24,8 @@ Desktop.ini
 
 # Diagnostic logs
 *.log
+debug_log.txt
+
+# Local icon backups before seasonal switches
+_icon_backup_normal/
 

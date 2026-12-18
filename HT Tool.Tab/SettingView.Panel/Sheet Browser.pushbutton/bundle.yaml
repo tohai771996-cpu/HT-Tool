@@ -1,0 +1,7 @@
+title: "Sheet\nBrowser"
+tooltip: |
+  Bật / Tắt bảng Sheet Browser gắn cạnh Project Browser:
+  - Lọc tức thì giữa Sheet Thường (DOC) và Sheet Assembly (ASM).
+  - Tìm kiếm nhanh theo Mã Sheet, Tên Sheet hoặc Tên Assembly.
+  - Tự động cập nhật theo Model đang mở và đánh dấu Sheet hiện hành.
+author: "Hai To"

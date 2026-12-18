@@ -1,3 +1,5 @@
 layout:
   - setting
+  - OverrideLinks
   - CreateUncontrolled
+  - Sheet Browser

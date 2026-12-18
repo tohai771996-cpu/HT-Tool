@@ -1,8 +1,8 @@
 {
-  "flip_offset": false, 
+  "flip_offset": true, 
   "scope_all": true, 
   "length_ratio": 50.0, 
   "offset_dist_mm": 200.0, 
   "realign_existing": true, 
-  "tag_symbol_id": 29805752
+  "tag_symbol_id": 2511178
 }
