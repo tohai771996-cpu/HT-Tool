@@ -549,6 +549,7 @@ def filter_register_rows(
     rev_id_int=None,
     query=u"",
     sort_assembly_by_name=True,
+    only_checked=False,
 ):
     """Filter DrawingRegisterRow objects and return sorted list."""
     q = (query or u"").strip().lower()
@@ -556,6 +557,8 @@ def filter_register_rows(
 
     filtered = []
     for r in rows:
+        if only_checked and not getattr(r, "IsChecked", False):
+            continue
         if kind_filter == "normal" and r.is_assembly:
             continue
         if kind_filter == "assembly" and not r.is_assembly:

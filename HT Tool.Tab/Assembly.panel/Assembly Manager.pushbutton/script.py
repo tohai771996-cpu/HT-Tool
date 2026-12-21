@@ -1814,7 +1814,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
             updated_revs = win_self.row_cls.collect_project_revisions(doc)
             new_reg_data = win_self._collect_register_data(doc)
             win_self.safe_ui_invoke(lambda: (
-                win_self.apply_new_register_data(new_reg_data),
+                win_self.apply_new_register_data(new_reg_data, selected_target_rev_id=new_id),
                 win_self.post_create_rev_done(updated_revs, new_id)
             ))
 
@@ -1826,6 +1826,47 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.populate_cloud_revision_combos()
         from pyrevit import forms
         forms.alert(u"Đã tạo thành công Revision mới và chọn sẵn trong danh sách!", title=u"Thành công")
+
+    @staticmethod
+    def _set_fallback_revision_params(elem, value):
+        import Autodesk.Revit.DB as DB
+        candidates = ("Current Revision", "Revision", "REV", "Rev", "Phiên bản")
+        for c in candidates:
+            try:
+                p = elem.LookupParameter(c)
+                if p and not p.IsReadOnly and p.StorageType == DB.StorageType.String:
+                    p.Set(value)
+            except Exception:
+                pass
+
+    @classmethod
+    def _apply_revision_to_sheet(cls, target_rev, sh, tb_elements=None, rev_num_fallback=""):
+        """Assign target_rev to ViewSheet AdditionalRevisionIds & fallback Sheet/TitleBlock params."""
+        import Autodesk.Revit.DB as DB
+        from System.Collections.Generic import List
+        applied = False
+        try:
+            curr_rev_ids = list(sh.GetAdditionalRevisionIds())
+            target_int = DRC.get_id_val(target_rev.Id)
+            if not any(DRC.get_id_val(rid) == target_int for rid in curr_rev_ids):
+                curr_rev_ids.append(target_rev.Id)
+                sh.SetAdditionalRevisionIds(List[DB.ElementId](curr_rev_ids))
+            applied = True
+        except Exception:
+            pass
+
+        sheet_rev_num = ""
+        try:
+            sheet_rev_num = sh.GetRevisionNumberOnSheet(target_rev.Id)
+        except Exception:
+            sheet_rev_num = ""
+        if not sheet_rev_num:
+            sheet_rev_num = rev_num_fallback
+
+        cls._set_fallback_revision_params(sh, sheet_rev_num)
+        for tb in (tb_elements or []):
+            cls._set_fallback_revision_params(tb, sheet_rev_num)
+        return applied, sheet_rev_num
 
     def on_batch_set_revision(self, sender, args):
         from pyrevit import forms
@@ -1864,7 +1905,6 @@ class AssemblyManagerWindow(forms.WPFWindow):
         win_self = self
         def do_set_revision(uiapp):
             import Autodesk.Revit.DB as DB
-            from System.Collections.Generic import List
             uidoc = uiapp.ActiveUIDocument
             if not uidoc: return
             doc = uidoc.Document
@@ -1887,55 +1927,23 @@ class AssemblyManagerWindow(forms.WPFWindow):
                 updated_count = 0
                 for r, s_ids in sheet_plan:
                     fresh_sheets = []
-                    last_sheet_rev_num = rev_num_str
+                    fresh_tbs = [tb for tb in (doc.GetElement(t_el.Id) for t_el in r.titleblocks) if tb]
+                    tbs_by_sheet = {}
+                    for tb in fresh_tbs:
+                        oid = getattr(tb, "OwnerViewId", None)
+                        if oid is not None:
+                            tbs_by_sheet.setdefault(DRC.get_id_val(oid), []).append(tb)
+
                     for s_id in s_ids:
                         sh = doc.GetElement(s_id)
                         if sh and isinstance(sh, DB.ViewSheet):
                             fresh_sheets.append(sh)
-                            # A. Native Revit Additional Revisions on Sheet (Revisions on Sheet)
-                            try:
-                                curr_rev_ids = list(sh.GetAdditionalRevisionIds())
-                                if target_rev.Id not in curr_rev_ids:
-                                    curr_rev_ids.append(target_rev.Id)
-                                    sh.SetAdditionalRevisionIds(List[DB.ElementId](curr_rev_ids))
+                            applied, _ = win_self._apply_revision_to_sheet(
+                                target_rev, sh, tbs_by_sheet.get(DRC.get_id_val(s_id), []), rev_num_str
+                            )
+                            if applied:
                                 updated_count += 1
-                            except Exception:
-                                pass
 
-                            # Lấy số revision thực tế hiển thị trên sheet này sau khi gán
-                            sheet_rev_num = ""
-                            try:
-                                sheet_rev_num = sh.GetRevisionNumberOnSheet(target_rev.Id)
-                            except Exception:
-                                sheet_rev_num = ""
-                            if not sheet_rev_num:
-                                sheet_rev_num = rev_num_str
-                            last_sheet_rev_num = sheet_rev_num
-
-                            # B. Fallback parameters trên Sheet
-                            candidates = ["Current Revision", "Revision", "REV", "Rev", "Phiên bản"]
-                            for c in candidates:
-                                try:
-                                    p = sh.LookupParameter(c)
-                                    if p and not p.IsReadOnly and p.StorageType == DB.StorageType.String:
-                                        p.Set(sheet_rev_num)
-                                except Exception:
-                                    pass
-
-                    # C. Fallback parameters trên toàn bộ Titleblocks của các Sheet thuộc Assembly
-                    candidates = ["Current Revision", "Revision", "REV", "Rev", "Phiên bản"]
-                    fresh_tbs = []
-                    for tb_id in [tb.Id for tb in r.titleblocks]:
-                        tb = doc.GetElement(tb_id)
-                        if tb:
-                            fresh_tbs.append(tb)
-                            for c in candidates:
-                                try:
-                                    p = tb.LookupParameter(c)
-                                    if p and not p.IsReadOnly and p.StorageType == DB.StorageType.String:
-                                        p.Set(last_sheet_rev_num)
-                                except Exception:
-                                    pass
                     r.titleblocks = fresh_tbs
                     if fresh_sheets:
                         r.sheets = sorted(fresh_sheets, key=lambda s: getattr(s, "SheetNumber", "") or "")
@@ -3024,10 +3032,20 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.cboRegRevFilter.SelectionChanged += self.on_reg_filter_changed
         self.chkRegSortAsmByName.Checked += self.on_reg_filter_changed
         self.chkRegSortAsmByName.Unchecked += self.on_reg_filter_changed
+        if hasattr(self, "chkRegOnlyChecked") and self.chkRegOnlyChecked is not None:
+            self.chkRegOnlyChecked.Checked += self.on_reg_filter_changed
+            self.chkRegOnlyChecked.Unchecked += self.on_reg_filter_changed
 
         self.btnRegSelectAll.Click += self.on_reg_select_all
         self.btnRegDeselectAll.Click += self.on_reg_deselect_all
         self.btnRegRefresh.Click += self.on_refresh
+
+        if hasattr(self, "btnRegAddRevision") and self.btnRegAddRevision is not None:
+            self.btnRegAddRevision.Click += self.on_add_new_revision
+        if hasattr(self, "btnRegSetRevision") and self.btnRegSetRevision is not None:
+            self.btnRegSetRevision.Click += self.on_reg_set_revision
+        if hasattr(self, "btnRegRemoveRevision") and self.btnRegRemoveRevision is not None:
+            self.btnRegRemoveRevision.Click += self.on_reg_remove_revision
 
         self.btnRegExportExcel.Click += self.on_reg_export_excel
         self.btnRegExportCsv.Click += self.on_reg_export_csv
@@ -3038,15 +3056,15 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.lvDrawingRegister.PreviewKeyDown += self.on_reg_keydown
         self.lvDrawingRegister.MouseDoubleClick += self.on_reg_double_click
 
+        self._reg_refresh_pending = False
         try:
             import System.Windows as SW
             import System.Windows.Controls as Controls
+            import System.Windows.Controls.Primitives as Primitives
+            # Use ButtonBase.ClickEvent (user clicks only) instead of CheckedEvent/UncheckedEvent,
+            # which also fire during WPF binding & ListView container regeneration and can loop.
             self.lvDrawingRegister.AddHandler(
-                Controls.CheckBox.CheckedEvent,
-                SW.RoutedEventHandler(self.on_reg_checkbox_changed)
-            )
-            self.lvDrawingRegister.AddHandler(
-                Controls.CheckBox.UncheckedEvent,
+                Primitives.ButtonBase.ClickEvent,
                 SW.RoutedEventHandler(self.on_reg_checkbox_changed)
             )
         except Exception:
@@ -3056,7 +3074,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
         self.on_reg_filter_changed(None, None)
         self.update_register_kpi()
 
-    def apply_new_register_data(self, reg_data):
+    def apply_new_register_data(self, reg_data, selected_target_rev_id=None):
         if not reg_data:
             return
         prev_checked = set(
@@ -3074,11 +3092,11 @@ class AssemblyManagerWindow(forms.WPFWindow):
                 if r.sheet_id_int in prev_checked:
                     r.IsChecked = True
 
-        self.populate_register_combos()
+        self.populate_register_combos(selected_target_rev_id=selected_target_rev_id)
         self.on_reg_filter_changed(None, None)
         self.update_register_kpi()
 
-    def populate_register_combos(self):
+    def populate_register_combos(self, selected_target_rev_id=None):
         import System.Windows.Controls as Controls
         self._suppress_reg_filter = True
         try:
@@ -3105,6 +3123,8 @@ class AssemblyManagerWindow(forms.WPFWindow):
             if hasattr(self, "cboRegRevFilter") and self.cboRegRevFilter.SelectedItem is not None:
                 prev_rev_id = getattr(self.cboRegRevFilter.SelectedItem, "Tag", None)
 
+            revs_desc = sorted(self.reg_revisions, key=lambda x: x.get("seq", 0), reverse=True)
+
             self.cboRegRevFilter.Items.Clear()
             all_rev_item = Controls.ComboBoxItem()
             all_rev_item.Content = u"Tất cả đợt Revision"
@@ -3112,7 +3132,7 @@ class AssemblyManagerWindow(forms.WPFWindow):
             self.cboRegRevFilter.Items.Add(all_rev_item)
             sel_rev_idx = 0
             add_idx = 1
-            for rev in sorted(self.reg_revisions, key=lambda x: x.get("seq", 0), reverse=True):
+            for rev in revs_desc:
                 it = Controls.ComboBoxItem()
                 it.Content = rev.get("combo_label") or u"Seq {:02d}".format(rev.get("seq", 0))
                 it.Tag = rev.get("id_int")
@@ -3121,6 +3141,42 @@ class AssemblyManagerWindow(forms.WPFWindow):
                     sel_rev_idx = add_idx
                 add_idx += 1
             self.cboRegRevFilter.SelectedIndex = sel_rev_idx
+
+            # Target Revision ComboBox (for batch Assign / Remove on checked sheets)
+            if hasattr(self, "cboRegTargetRevision") and self.cboRegTargetRevision is not None:
+                keep_rev_int = None
+                if selected_target_rev_id is not None:
+                    keep_rev_int = DRC.get_id_val(selected_target_rev_id)
+                elif self.cboRegTargetRevision.SelectedItem is not None:
+                    prev_tag = getattr(self.cboRegTargetRevision.SelectedItem, "Tag", None)
+                    if prev_tag is not None:
+                        keep_rev_int = DRC.get_id_val(prev_tag)
+
+                self.cboRegTargetRevision.Items.Clear()
+                if not revs_desc:
+                    empty_it = Controls.ComboBoxItem()
+                    empty_it.Content = u"(Dự án chưa có Revision)"
+                    empty_it.Tag = None
+                    self.cboRegTargetRevision.Items.Add(empty_it)
+                    self.cboRegTargetRevision.SelectedIndex = 0
+                else:
+                    target_sel_idx = 0
+                    for idx, rev in enumerate(revs_desc):
+                        parts = [u"Seq {:02d}".format(rev.get("seq", 0))]
+                        desc = (rev.get("desc") or u"").strip()
+                        if desc:
+                            parts.append(desc)
+                        lbl = u" — ".join(parts)
+                        dt = (rev.get("date_raw") or u"").strip()
+                        if dt:
+                            lbl += u" ({})".format(dt)
+                        it = Controls.ComboBoxItem()
+                        it.Content = lbl
+                        it.Tag = rev.get("id")
+                        self.cboRegTargetRevision.Items.Add(it)
+                        if keep_rev_int is not None and rev.get("id_int") == keep_rev_int:
+                            target_sel_idx = idx
+                    self.cboRegTargetRevision.SelectedIndex = target_sel_idx
         finally:
             self._suppress_reg_filter = False
 
@@ -3173,6 +3229,13 @@ class AssemblyManagerWindow(forms.WPFWindow):
         except Exception:
             pass
 
+        only_checked = False
+        try:
+            if hasattr(self, "chkRegOnlyChecked") and self.chkRegOnlyChecked is not None:
+                only_checked = bool(self.chkRegOnlyChecked.IsChecked)
+        except Exception:
+            pass
+
         self.reg_displayed_rows = DRC.filter_register_rows(
             self.reg_all_rows,
             kind_filter=kind_filter,
@@ -3181,10 +3244,14 @@ class AssemblyManagerWindow(forms.WPFWindow):
             rev_id_int=rev_id_filter,
             query=q,
             sort_assembly_by_name=sort_by_name,
+            only_checked=only_checked,
         )
         self.lvDrawingRegister.ItemsSource = self.reg_displayed_rows
-        self.lvDrawingRegister.Items.Refresh()
         self.update_register_checked_count()
+
+    def _flush_reg_filter_refresh(self):
+        self._reg_refresh_pending = False
+        self.on_reg_filter_changed(None, None)
 
     def on_reg_select_all(self, sender, args):
         for r in self.reg_displayed_rows:
@@ -3195,19 +3262,39 @@ class AssemblyManagerWindow(forms.WPFWindow):
     def on_reg_deselect_all(self, sender, args):
         for r in self.reg_displayed_rows:
             r.IsChecked = False
-        self.lvDrawingRegister.Items.Refresh()
-        self.update_register_checked_count()
+        if hasattr(self, "chkRegOnlyChecked") and self.chkRegOnlyChecked is not None and bool(self.chkRegOnlyChecked.IsChecked):
+            self.on_reg_filter_changed(None, None)
+        else:
+            self.lvDrawingRegister.Items.Refresh()
+            self.update_register_checked_count()
 
     def on_reg_checkbox_changed(self, sender, args):
+        import System.Windows.Controls as Controls
+        cb = getattr(args, "OriginalSource", None) or getattr(args, "Source", None)
+        if not isinstance(cb, Controls.CheckBox):
+            return
+        new_state = bool(cb.IsChecked)
         try:
-            cb = getattr(args, "Source", None)
-            if cb and hasattr(cb, "DataContext") and hasattr(cb, "IsChecked"):
-                row = cb.DataContext
-                if row and hasattr(row, "IsChecked"):
-                    row.IsChecked = bool(cb.IsChecked)
+            row = getattr(cb, "DataContext", None)
+            if row and hasattr(row, "IsChecked"):
+                row.IsChecked = new_state
         except Exception:
             pass
-        self.update_register_checked_count()
+        if (
+            not new_state
+            and hasattr(self, "chkRegOnlyChecked")
+            and self.chkRegOnlyChecked is not None
+            and bool(self.chkRegOnlyChecked.IsChecked)
+        ):
+            if not getattr(self, "_reg_refresh_pending", False):
+                self._reg_refresh_pending = True
+                try:
+                    from System import Action
+                    self.Dispatcher.BeginInvoke(Action(self._flush_reg_filter_refresh))
+                except Exception:
+                    self._flush_reg_filter_refresh()
+        else:
+            self.update_register_checked_count()
 
     def on_reg_keydown(self, sender, args):
         try:
@@ -3219,8 +3306,11 @@ class AssemblyManagerWindow(forms.WPFWindow):
                     new_state = not first_state
                     for item in sel_items:
                         item.IsChecked = new_state
-                    self.lvDrawingRegister.Items.Refresh()
-                    self.update_register_checked_count()
+                    if hasattr(self, "chkRegOnlyChecked") and self.chkRegOnlyChecked is not None and bool(self.chkRegOnlyChecked.IsChecked):
+                        self.on_reg_filter_changed(None, None)
+                    else:
+                        self.lvDrawingRegister.Items.Refresh()
+                        self.update_register_checked_count()
                     args.Handled = True
         except Exception:
             pass
@@ -3250,6 +3340,236 @@ class AssemblyManagerWindow(forms.WPFWindow):
                 )
             return []
         return rows
+
+    def on_reg_set_revision(self, sender, args):
+        from pyrevit import forms
+        sel_item = self.cboRegTargetRevision.SelectedItem if hasattr(self, "cboRegTargetRevision") else None
+        if not sel_item or getattr(sel_item, "Tag", None) is None:
+            forms.alert(u"Vui lòng chọn một đợt Revision hợp lệ (hoặc nhấn '+ Tạo' để thêm mới).", title=u"Thông báo")
+            return
+
+        target_rev_id = sel_item.Tag
+        rev_display = getattr(sel_item, "Content", u"Revision")
+        rows = self._get_reg_target_rows(fallback_to_selected=False, action_label=u"gán Revision")
+        if not rows:
+            return
+
+        sheet_ids = []
+        norm_cnt = 0
+        asm_cnt = 0
+        for r in rows:
+            if getattr(r, "sheet_id", None) and r.sheet_id not in sheet_ids:
+                sheet_ids.append(r.sheet_id)
+                if r.is_assembly:
+                    asm_cnt += 1
+                else:
+                    norm_cnt += 1
+
+        confirm = forms.alert(
+            u"Bạn có muốn gán Revision:\n'{}'\ncho {} Sheet đang chọn ({} Thường, {} Assembly) không?".format(
+                rev_display, len(sheet_ids), norm_cnt, asm_cnt
+            ),
+            title=u"Xác nhận gán Revision (Drawing Register)",
+            yes=True, no=True
+        )
+        if not confirm:
+            return
+
+        win_self = self
+        def do_reg_set_revision(uiapp):
+            import Autodesk.Revit.DB as DB
+            uidoc = uiapp.ActiveUIDocument
+            if not uidoc:
+                return
+            doc = uidoc.Document
+
+            target_rev = doc.GetElement(target_rev_id)
+            if not target_rev:
+                return
+
+            rev_num_str = ""
+            try:
+                rev_num_str = target_rev.RevisionNumber
+            except Exception:
+                rev_num_str = ""
+            if not rev_num_str:
+                rev_num_str = str(getattr(target_rev, "SequenceNumber", 1))
+
+            # Collect TitleBlocks once for all target sheets (O(N))
+            target_id_ints = set(DRC.get_id_val(sid) for sid in sheet_ids)
+            tbs_by_sheet = {}
+            for tb in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().ToElements():
+                try:
+                    oid = getattr(tb, "OwnerViewId", None)
+                    oid_int = DRC.get_id_val(oid)
+                    if oid_int in target_id_ints:
+                        tbs_by_sheet.setdefault(oid_int, []).append(tb)
+                except Exception:
+                    pass
+
+            t = DB.Transaction(doc, "Drawing Register: Batch Set Revision")
+            updated_cnt = 0
+            try:
+                t.Start()
+                for sid in sheet_ids:
+                    sh = doc.GetElement(sid)
+                    if sh and isinstance(sh, DB.ViewSheet):
+                        applied, _ = win_self._apply_revision_to_sheet(
+                            target_rev, sh, tbs_by_sheet.get(DRC.get_id_val(sid), []), rev_num_str
+                        )
+                        if applied:
+                            updated_cnt += 1
+                doc.Regenerate()
+                t.Commit()
+                uidoc.RefreshActiveView()
+            except Exception as ex:
+                if t.HasStarted() and not t.HasEnded():
+                    t.RollBack()
+                raise ex
+
+            new_rows = win_self.row_cls.collect_assembly_rows(doc)
+            new_revs = win_self.row_cls.collect_project_revisions(doc)
+            new_cloud_data = RevisionCloudAuditEngine.collect_audit_data(doc, new_revs)
+            new_reg_data = win_self._collect_register_data(doc)
+            msg = u"Đã gán thành công Revision '{}' cho {} Sheet bản vẽ!\n(Cả 3 tab đã được đồng bộ tự động.)".format(
+                rev_display, updated_cnt
+            )
+            win_self.safe_ui_invoke(lambda: (
+                win_self.apply_new_register_data(new_reg_data),
+                win_self.post_refresh_done(new_rows, new_revs, new_cloud_data, None),
+                win_self._show_reg_alert(msg, u"Gán Revision Thành Công")
+            ))
+
+        self.run_in_revit(do_reg_set_revision, "Drawing Register: Batch Set Revision")
+
+    def on_reg_remove_revision(self, sender, args):
+        from pyrevit import forms
+        sel_item = self.cboRegTargetRevision.SelectedItem if hasattr(self, "cboRegTargetRevision") else None
+        if not sel_item or getattr(sel_item, "Tag", None) is None:
+            forms.alert(u"Vui lòng chọn đợt Revision cần gỡ khỏi các Sheet đang tích.", title=u"Thông báo")
+            return
+
+        target_rev_id = sel_item.Tag
+        target_rev_int = DRC.get_id_val(target_rev_id)
+        rev_display = getattr(sel_item, "Content", u"Revision")
+        rows = self._get_reg_target_rows(fallback_to_selected=False, action_label=u"gỡ Revision")
+        if not rows:
+            return
+
+        sheet_ids = []
+        for r in rows:
+            if getattr(r, "sheet_id", None) and r.sheet_id not in sheet_ids:
+                sheet_ids.append(r.sheet_id)
+
+        confirm = forms.alert(
+            u"Bạn có chắc chắn muốn gỡ tick tay đợt Revision:\n'{}'\nkhỏi {} Sheet đang chọn không?\n\n"
+            u"(Nếu Sheet nào có đám mây Revision Cloud của đợt này thì sẽ giữ nguyên Cloud và báo lại cho bạn.)".format(
+                rev_display, len(sheet_ids)
+            ),
+            title=u"Xác nhận gỡ Revision (Drawing Register)",
+            yes=True, no=True
+        )
+        if not confirm:
+            return
+
+        win_self = self
+        def do_reg_remove_revision(uiapp):
+            import Autodesk.Revit.DB as DB
+            from System.Collections.Generic import List
+            uidoc = uiapp.ActiveUIDocument
+            if not uidoc:
+                return
+            doc = uidoc.Document
+
+            # Map revisions actually owned by RevisionClouds on each sheet
+            cloud_revs_by_sheet = {}
+            for cl in DB.FilteredElementCollector(doc).OfClass(DB.RevisionCloud).WhereElementIsNotElementType().ToElements():
+                try:
+                    rid = cl.RevisionId
+                    rid_int = DRC.get_id_val(rid)
+                    if rid_int <= 0:
+                        continue
+                    for sid in cl.GetSheetIds():
+                        cloud_revs_by_sheet.setdefault(DRC.get_id_val(sid), set()).add(rid_int)
+                except Exception:
+                    pass
+
+            target_id_ints = set(DRC.get_id_val(sid) for sid in sheet_ids)
+            tbs_by_sheet = {}
+            for tb in DB.FilteredElementCollector(doc).OfCategory(DB.BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().ToElements():
+                try:
+                    oid_int = DRC.get_id_val(getattr(tb, "OwnerViewId", None))
+                    if oid_int in target_id_ints:
+                        tbs_by_sheet.setdefault(oid_int, []).append(tb)
+                except Exception:
+                    pass
+
+            t = DB.Transaction(doc, "Drawing Register: Batch Remove Revision")
+            removed_cnt = 0
+            cloud_kept_cnt = 0
+            untouched_cnt = 0
+            modified_sheets = []
+            try:
+                t.Start()
+                for sid in sheet_ids:
+                    sh = doc.GetElement(sid)
+                    if not (sh and isinstance(sh, DB.ViewSheet)):
+                        continue
+                    sid_int = DRC.get_id_val(sid)
+                    has_cloud = target_rev_int in cloud_revs_by_sheet.get(sid_int, set())
+                    curr_add = list(sh.GetAdditionalRevisionIds())
+                    has_manual = any(DRC.get_id_val(rid) == target_rev_int for rid in curr_add)
+
+                    if has_cloud:
+                        cloud_kept_cnt += 1
+                    elif has_manual:
+                        kept_add = [rid for rid in curr_add if DRC.get_id_val(rid) != target_rev_int]
+                        sh.SetAdditionalRevisionIds(List[DB.ElementId](kept_add))
+                        modified_sheets.append((sh, sid_int))
+                        removed_cnt += 1
+                    else:
+                        untouched_cnt += 1
+
+                if modified_sheets:
+                    doc.Regenerate()
+                    for sh, sid_int in modified_sheets:
+                        tbs = tbs_by_sheet.get(sid_int, [])
+                        new_curr = DRC._get_sheet_current_revision(sh, tbs)
+                        val_str = u"" if new_curr == u"—" else new_curr
+                        win_self._set_fallback_revision_params(sh, val_str)
+                        for tb in tbs:
+                            win_self._set_fallback_revision_params(tb, val_str)
+
+                t.Commit()
+                uidoc.RefreshActiveView()
+            except Exception as ex:
+                if t.HasStarted() and not t.HasEnded():
+                    t.RollBack()
+                raise ex
+
+            new_rows = win_self.row_cls.collect_assembly_rows(doc)
+            new_revs = win_self.row_cls.collect_project_revisions(doc)
+            new_cloud_data = RevisionCloudAuditEngine.collect_audit_data(doc, new_revs)
+            new_reg_data = win_self._collect_register_data(doc)
+            lines = [u"Kết quả gỡ Revision '{}':".format(rev_display)]
+            lines.append(u"• Đã gỡ tick tay: {} Sheet".format(removed_cnt))
+            if cloud_kept_cnt > 0:
+                lines.append(u"• Giữ nguyên (có đám mây Cloud): {} Sheet".format(cloud_kept_cnt))
+            if untouched_cnt > 0:
+                lines.append(u"• Không có đợt Rev này: {} Sheet".format(untouched_cnt))
+            lines.append(u"\n(Cả 3 tab đã được đồng bộ tự động.)")
+            msg = u"\n".join(lines)
+            win_self.safe_ui_invoke(lambda: (
+                win_self.apply_new_register_data(new_reg_data),
+                win_self.post_refresh_done(new_rows, new_revs, new_cloud_data, None),
+                win_self._show_reg_alert(msg, u"Hoàn tất gỡ Revision")
+            ))
+
+        self.run_in_revit(do_reg_remove_revision, "Drawing Register: Batch Remove Revision")
+
+    def _show_reg_alert(self, msg, title):
+        from pyrevit import forms
+        forms.alert(msg, title=title)
 
     def on_reg_double_click(self, sender, args):
         sel = self.lvDrawingRegister.SelectedItem if hasattr(self, "lvDrawingRegister") else None

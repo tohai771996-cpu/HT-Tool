@@ -658,6 +658,10 @@
                             </WrapPanel>
 
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                <CheckBox x:Name="chkRegOnlyChecked" Content="Chỉ xem đã chọn"
+                                          FontSize="11.5" FontWeight="SemiBold" Foreground="#047857"
+                                          VerticalAlignment="Center" Margin="0,0,10,0"
+                                          ToolTip="Chỉ hiển thị các Sheet đang được tích checkbox"/>
                                 <Border Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="1" CornerRadius="4" Padding="8,4" Margin="0,0,8,0">
                                     <TextBlock x:Name="lblRegSelectedCount" Text="0 / 0" FontSize="11.5" FontWeight="SemiBold" Foreground="#1D4ED8"/>
                                 </Border>
@@ -708,10 +712,28 @@
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
 
+                            <!-- Batch Assign / Remove Revision Row (Both Normal & Assembly Sheets) -->
+                            <Border Grid.Row="0" BorderBrush="#E2E8F0" BorderThickness="0,0,0,1" Padding="0,0,0,9" Margin="0,0,0,9">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="Gán Revision:" FontWeight="SemiBold" FontSize="11.5" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <ComboBox x:Name="cboRegTargetRevision" Width="280" Height="28" FontSize="11.5" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
+                                    <Button x:Name="btnRegAddRevision" Content="+ Tạo" Width="54" Height="28" FontSize="11.5"
+                                            Background="#F1F5F9" Foreground="#475569" BorderBrush="#CBD5E1" Margin="0,0,8,0"
+                                            ToolTip="Tạo đợt Revision mới trong dự án (đồng bộ cả 3 tab)"/>
+                                    <Button x:Name="btnRegSetRevision" Content="✓ Áp dụng lên Sheet" Width="138" Height="28" FontSize="11.5"
+                                            Background="#EFF6FF" Foreground="#1D4ED8" BorderBrush="#BFDBFE" FontWeight="SemiBold" Margin="0,0,8,0"
+                                            ToolTip="Gán đợt Revision đang chọn cho tất cả Sheet đang tích chọn (cả Sheet Thường &amp; Assembly)"/>
+                                    <Button x:Name="btnRegRemoveRevision" Content="✕ Gỡ Rev" Width="88" Height="28" FontSize="11.5"
+                                            Background="#FEF2F2" Foreground="#B91C1C" BorderBrush="#FECACA" FontWeight="SemiBold"
+                                            ToolTip="Gỡ tick tay đợt Revision đang chọn khỏi các Sheet đang tích (giữ nguyên nếu có đám mây Cloud)"/>
+                                </StackPanel>
+                            </Border>
+
                             <!-- Options Row -->
-                            <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,10">
+                            <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,10">
                                 <CheckBox x:Name="chkRegSortAsmByName" Content="Sắp xếp Assembly theo Tên → Số"
                                           IsChecked="True" FontSize="11.5" Foreground="#334155" VerticalAlignment="Center" Margin="0,0,22,0"/>
                                 <CheckBox x:Name="chkRegDropEmptyRevs" Content="Chỉ xuất các đợt Revision có dùng trên các Sheet đã chọn"
@@ -721,7 +743,7 @@
                             </StackPanel>
 
                             <!-- Hints & Action Buttons Row -->
-                            <Grid Grid.Row="1">
+                            <Grid Grid.Row="2">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
