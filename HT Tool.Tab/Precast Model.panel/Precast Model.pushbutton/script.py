@@ -88,6 +88,16 @@ class MySelectionFilter(UI.Selection.ISelectionFilter):
     def AllowElement(self, elem): return True
     def AllowReference(self, ref, pos): return False
 
+class WallCurveSelectionFilter(UI.Selection.ISelectionFilter):
+    def AllowElement(self, elem):
+        if elem is None:
+            return False
+        try:
+            return isinstance(elem.Location, DB.LocationCurve)
+        except Exception:
+            return False
+    def AllowReference(self, ref, pos): return False
+
 class PrecastModelWindow(forms.WPFWindow):
     def __init__(self, xaml_file_name, target_wall, target_recess):
         forms.WPFWindow.__init__(self, xaml_file_name)
@@ -96,6 +106,8 @@ class PrecastModelWindow(forms.WPFWindow):
         self.continue_running = False
         
         bbox = target_wall.get_BoundingBox(None)
+        if not isinstance(target_wall.Location, DB.LocationCurve):
+            raise ValueError(u"Đối tượng đã chọn không phải Tường/cấu kiện dạng đường (LocationCurve).")
         loc_curve = target_wall.Location.Curve
         self.wall_L_ft = loc_curve.Length; self.wall_L_mm = self.wall_L_ft * 304.8
         self.wall_bottom_z = bbox.Min.Z; self.wall_H_ft = bbox.Max.Z - bbox.Min.Z
@@ -812,10 +824,18 @@ class PrecastModelWindow(forms.WPFWindow):
 
 while True:
     try:
-        r_wall = uidoc.Selection.PickObject(UI.Selection.ObjectType.Element, MySelectionFilter(), "Select Wall for Precast Detailing (Press ESC to exit)")
+        r_wall = uidoc.Selection.PickObject(UI.Selection.ObjectType.Element, WallCurveSelectionFilter(), "Select Wall for Precast Detailing (Press ESC to exit)")
         target_wall = doc.GetElement(r_wall.ElementId)
     except:
         break # Exit loop when ESC is pressed
+
+    if not target_wall or not isinstance(target_wall.Location, DB.LocationCurve):
+        forms.alert(
+            u"Đối tượng bạn chọn không có đường tim (LocationCurve) — ví dụ Cột hoặc Family dạng điểm.\n"
+            u"Vui lòng chọn lại tấm Tường (Wall).",
+            title=u"Precast Model"
+        )
+        continue
 
     try:
         r_recess = uidoc.Selection.PickObject(UI.Selection.ObjectType.Element, MySelectionFilter(), "Select Recess (Press ESC to skip if no Ferrules)")
