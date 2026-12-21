@@ -51,21 +51,24 @@ def load_config():
         "suffix": "",
         "scope": "view"  # "selection", "view", "project"
     }
-    if os.path.exists(CONFIG_PATH):
-        try:
-            with codecs.open(CONFIG_PATH, "r", "utf-8") as f:
-                data = json.load(f)
-                default_cfg.update(data)
-        except:
-            pass
-    return default_cfg
+    try:
+        from ht_core import user_config
+        return user_config.load_config("Copy_Parameter", defaults=default_cfg, default_json_path=CONFIG_PATH)
+    except Exception:
+        if os.path.exists(CONFIG_PATH):
+            try:
+                with codecs.open(CONFIG_PATH, "r", "utf-8") as f:
+                    default_cfg.update(json.load(f))
+            except Exception:
+                pass
+        return default_cfg
 
 
 def save_config(cfg):
     try:
-        with codecs.open(CONFIG_PATH, "w", "utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
-    except:
+        from ht_core import user_config
+        user_config.save_config("Copy_Parameter", cfg)
+    except Exception:
         pass
 
 

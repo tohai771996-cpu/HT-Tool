@@ -111,20 +111,23 @@ def load_config():
         "offset_along": 1200.0,
         "active_view": True,
     }
-    if os.path.exists(CONFIG_PATH):
-        try:
-            with codecs.open(CONFIG_PATH, "r", "utf-8") as f:
-                saved = json.load(f)
-                default_config.update(saved)
-        except Exception:
-            pass
-    return default_config
+    try:
+        from ht_core import user_config
+        return user_config.load_config("DimBracing", defaults=default_config, default_json_path=CONFIG_PATH)
+    except Exception:
+        if os.path.exists(CONFIG_PATH):
+            try:
+                with codecs.open(CONFIG_PATH, "r", "utf-8") as f:
+                    default_config.update(json.load(f))
+            except Exception:
+                pass
+        return default_config
 
 
 def save_config(cfg):
     try:
-        with codecs.open(CONFIG_PATH, "w", "utf-8") as f:
-            json.dump(cfg, f, indent=2, ensure_ascii=False)
+        from ht_core import user_config
+        user_config.save_config("DimBracing", cfg)
     except Exception:
         pass
 

@@ -83,24 +83,27 @@ DEFAULT_CONFIG = {
 
 
 def load_config():
-    """Tải cấu hình đã lưu từ config.json."""
-    if os.path.exists(CONFIG_FILE):
-        try:
-            with codecs.open(CONFIG_FILE, "r", "utf-8") as f:
-                data = json.load(f)
-                config = DEFAULT_CONFIG.copy()
-                config.update(data)
-                return config
-        except Exception:
-            pass
-    return DEFAULT_CONFIG.copy()
+    """Tải cấu hình đã lưu từ %APPDATA%\\HT_Tool (mặc định từ config.json)."""
+    try:
+        from ht_core import user_config
+        return user_config.load_config("TagBracing", defaults=DEFAULT_CONFIG, default_json_path=CONFIG_FILE)
+    except Exception:
+        if os.path.exists(CONFIG_FILE):
+            try:
+                with codecs.open(CONFIG_FILE, "r", "utf-8") as f:
+                    config = DEFAULT_CONFIG.copy()
+                    config.update(json.load(f))
+                    return config
+            except Exception:
+                pass
+        return DEFAULT_CONFIG.copy()
 
 
 def save_config(config):
-    """Lưu cấu hình hiện tại vào config.json."""
+    """Lưu cấu hình hiện tại vào %APPDATA%\\HT_Tool\\TagBracing.json."""
     try:
-        with codecs.open(CONFIG_FILE, "w", "utf-8") as f:
-            json.dump(config, f, indent=2, ensure_ascii=False)
+        from ht_core import user_config
+        user_config.save_config("TagBracing", config)
     except Exception:
         pass
 

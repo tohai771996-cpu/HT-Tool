@@ -463,9 +463,19 @@ class PrecastModelWindow(forms.WPFWindow):
         self.CmbEdgePosition.SelectedIndex = 0; self.CmbHostFace.SelectedIndex = 0
 
     def load_config(self):
-        if os.path.exists(self.config_path):
+        try:
+            from ht_core import user_config
+            cfg = user_config.load_config("Precast_Model", default_json_path=self.config_path)
+        except Exception:
+            cfg = {}
+            if os.path.exists(self.config_path):
+                try:
+                    with codecs.open(self.config_path, 'r', 'utf-8') as f:
+                        cfg = json.load(f)
+                except Exception:
+                    cfg = {}
+        if cfg:
             try:
-                with codecs.open(self.config_path, 'r', 'utf-8') as f: cfg = json.load(f)
                 restore_cmb(self.CmbGrout, cfg.get('grout_fs')); restore_cmb(self.CmbVoid, cfg.get('void_fs'))
                 restore_cmb(self.CmbTopLifter, cfg.get('top_lifter_fs')); restore_cmb(self.CmbEdgeLifter, cfg.get('edge_lifter_fs'))
                 restore_cmb(self.CmbFerrule, cfg.get('ferrule_fs')); restore_cmb(self.CmbBracing, cfg.get('bracing_fs'))
@@ -527,8 +537,10 @@ class PrecastModelWindow(forms.WPFWindow):
             'edge_pos': self.CmbEdgePosition.SelectedIndex
         }
         try:
-            with codecs.open(self.config_path, 'w', 'utf-8') as f: json.dump(cfg, f, ensure_ascii=False, indent=4)
-        except: pass
+            from ht_core import user_config
+            user_config.save_config("Precast_Model", cfg)
+        except Exception:
+            pass
 
     def _place_bracings_on_wall(self, wall, fs_bracing, prop_param_name="Prop Height"):
         if not fs_bracing.IsActive:

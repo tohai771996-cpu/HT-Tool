@@ -51,19 +51,22 @@ def load_settings():
         "use_pick_point": True,
         "scope_active": True
     }
-    if os.path.exists(settings_file):
-        try:
-            with open(settings_file, "r") as f:
-                data = json.load(f)
-                defaults.update(data)
-        except Exception:
-            pass
-    return defaults
+    try:
+        from ht_core import user_config
+        return user_config.load_config("DimGridLevel", defaults=defaults, default_json_path=settings_file)
+    except Exception:
+        if os.path.exists(settings_file):
+            try:
+                with open(settings_file, "r") as f:
+                    defaults.update(json.load(f))
+            except Exception:
+                pass
+        return defaults
 
 def save_settings(data):
     try:
-        with open(settings_file, "w") as f:
-            json.dump(data, f, indent=4)
+        from ht_core import user_config
+        user_config.save_config("DimGridLevel", data)
     except Exception as ex:
         logger.warning(u"Không thể lưu settings: {}".format(ex))
 
