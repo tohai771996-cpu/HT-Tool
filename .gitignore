@@ -6,6 +6,10 @@ __pycache__/
 
 # Backups & temporary files
 *.bak
+*.bak[0-9]*
+*.bak.py
+*_backup.py
+*_backup_*.py
 *.tmp
 *~
 *.swp

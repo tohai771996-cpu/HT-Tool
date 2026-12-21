@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """Clone Precast Shop Drawing (Template Sheet/View -> Target Assemblies/Sheets/Views).
 
 Full A-to-Z Precast Shop Drawing Cloner:

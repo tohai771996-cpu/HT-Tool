@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """
 HT Tool - Auto Tag Bracing Props (Center-Aligned Family)
 Tự động gắn & căn giữa tag cây chống (Bracing Props) với giao diện người dùng:
