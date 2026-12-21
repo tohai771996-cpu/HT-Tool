@@ -397,7 +397,9 @@ def main():
                 copied_ids = DB.ElementTransformUtils.CopyElement(doc, wall.Id, DB.XYZ.Zero)
                 for new_id in copied_ids:
                     new_wall = doc.GetElement(new_id)
-                    new_wall.Location.Curve = new_curves[i]
+                    new_loc = getattr(new_wall, "Location", None) if new_wall else None
+                    if new_loc and hasattr(new_loc, "Curve"):
+                        new_loc.Curve = new_curves[i]
 
 if __name__ == '__main__':
     main()

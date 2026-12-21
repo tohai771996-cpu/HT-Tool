@@ -23,13 +23,15 @@ HT Tool.extension/
 └── HT Tool.Tab/                # 11 panel công cụ chính trên Ribbon Revit
 ```
 
-## Các nhóm công cụ chính
-- **Assembly Panel:** `Assembly Manager` (Modeless 3 tab: Quản lý Assemblies, Kiểm soát Revision Clouds, Sổ Bản Vẽ / Drawing Register), `Rename Panels`, `Create / Create Views / Disassemble`, `Add / Remove Members / Auto Embeds`.
-- **Precast Model Panel:** `Precast Model`, `TagBracing`, `DimBracing`, `Copy Parameter`, `Copy Assembly Components`, `Clone Shop Drawing 3.0`.
-- **Precast Panel:** `Auto Dim Pro`, `Flip Dim`, `Precast Tools` (`Dim Diagonal`, `Check Dim`, `CG Panel`, `Copy Paste 2D`, `Place Detail Group`, `Create Section`, `Duplicate View To Sheet`, `Match Viewport (Pick)`, `Shrink Precast`).
-- **SettingView Panel:** `Sheet Browser` (dockable), `OverrideLinks`, `CreateUncontrolled`, `ToggleGridLevelBubbles`, `Grid&Cropview`.
-- **Excel Panel:** `ExportSchedule`, `ImportSchedule`, `ExportDrawingRegister`.
-- **Alignment, Dim, Detailing, Family, Numbering, Split&MergebyLevel Panels.**
+## Các nhóm công cụ chính (8 Panel — xếp theo luồng làm việc Precast)
+- **Precast Model Panel:** `Precast Model`, `bracing.stack` (`TagBracing`, `DimBracing`, `Copy Parameter`), `Copy Assembly Components`, `Clone Shop Drawing 3.0`.
+- **Assembly Panel:** `asm1.stack` (`Create`, `Create Views`, `Disassemble`), `asm2.stack` (`Add Members`, `Remove Members`, `Auto Embeds`), `Assembly Manager` (Modeless 3 tab: Quản lý Assemblies, Kiểm soát Revision Clouds, Sổ Bản Vẽ / Drawing Register), `Rename Panels`, `Numbering`.
+- **Precast Panel:** `Auto Dim Pro`, `Precast Tools` (`Dim Diagonal`, `Check Dim`, `CG Panel`, `Copy Paste 2D`, `Place Detail Group`, `Create Section`, `Duplicate View To Sheet`, `Match Viewport (Pick)`, `Shrink Precast`, `Auto Dim Column`, `Auto Dim (Classic)`, `Set Panel Elev`), `Flip Dim`.
+- **Dim Panel:** `Dim.pulldown` (`Dim Grid & Level`, `Foundation`, `Beam`, `Column`, `Wall`), `Stagger Dim`.
+- **Detailing & Model Panel:** `detail.stack` (`DrawSlabSolidEdges`, `Rebar 2D`, `Allow/Disallow Join`), `model.stack` (`Split`, `Merge`, `Convert Family`).
+- **Alignment Panel:** `AlignRevitLink`, `tools.stack` (`AlignElements`, `BatchSheetCreator`, `MatchViewportAll`).
+- **SettingView Panel:** `Sheet Browser` (dockable), `OverrideLinks`, `setting.stack` (`Grid&Cropview`, `OverrideInViews`, `ToggleGridLevelBubbles`), `CreateUncontrolled`.
+- **Excel Panel:** `excel.stack` (`ExportSchedule`, `ImportSchedule`, `ExportDrawingRegister`).
 
 ## Lưu cấu hình theo từng máy trạm
 Các tool lưu cấu hình (`ToggleJoin`, `DimGridLevel`, `Copy Parameter`, `DimBracing`, `TagBracing`, `Precast Model`) đọc giá trị mặc định từ file JSON trong repo nhưng **ghi thay đổi riêng của từng kỹ sư vào `%APPDATA%\HT_Tool\<tool>.json`**, tránh ghi đè cấu hình lẫn nhau khi dùng chung ổ `Z:`.

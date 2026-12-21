@@ -1,6 +1,11 @@
 # Changelog — HT Tool Extension
 
-## Unreleased (Branches `gemini/ht-tool-phase1` → `phase3`)
+## v2.0.0 (2026-12-21)
+
+### Ribbon, Hotfix & Version Hygiene
+- Làm gọn Ribbon **11 → 8 panel** theo đúng luồng làm việc Precast (`HT Tool.Tab/bundle.yaml`, thêm `bracing.stack`, `model.stack`, `excel.stack`, chuyển `Numbering` vào `Assembly.panel`).
+- Vá lỗi `LocationPoint` crash trong `Precast Model` (`WallCurveSelectionFilter` + thông báo tiếng Việt) và bổ sung guard `LocationCurve` cho `DimBracing`, `Dim/Wall`, `Dim/Beam`, `Shrink Precast`.
+- Bổ sung `"version": "2.0.0"` trong `extension.json` và cập nhật `README.md` khớp bố cục 8 panel mới.
 
 ### Đợt 3 — Lưu trữ legacy, dọn bundle & gom contrast patch
 - Chuyển `Clone Shop Drawing` v1 & v2.0 vào `_archive/legacy_tools/` (giữ `v3.0` làm chuẩn duy nhất trên Ribbon, giảm ~8.728 dòng code cũ khỏi vùng nạp pyRevit).

@@ -106,7 +106,8 @@ if not beams or not grids:
 # HÀM HỖ TRỢ HÌNH HỌC - ĐÃ FIX LỖI CYLINDRICAL FACE
 # ══════════════════════════════════════════════════════════════════════════════
 def get_beam_geometry_info(beam):
-    loc_curve = beam.Location.Curve
+    loc = getattr(beam, "Location", None)
+    loc_curve = loc.Curve if (loc and hasattr(loc, "Curve")) else None
     if not loc_curve: return None
         
     p0 = loc_curve.GetEndPoint(0)

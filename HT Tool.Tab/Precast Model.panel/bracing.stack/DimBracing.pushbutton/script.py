@@ -428,10 +428,11 @@ def run():
     try:
         for wid, plist in wall_groups.items():
             w = doc.GetElement(revit.DB.ElementId(wid))
-            if not w or not hasattr(w, "Location") or not w.Location.Curve:
+            loc = getattr(w, "Location", None) if w else None
+            if not loc or not hasattr(loc, "Curve") or not loc.Curve:
                 continue
 
-            c = w.Location.Curve
+            c = loc.Curve
             P0 = c.GetEndPoint(0)
             P1 = c.GetEndPoint(1)
             w_dir = (P1 - P0).Normalize()

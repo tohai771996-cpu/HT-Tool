@@ -123,7 +123,9 @@ def get_wall_faces_in_view(wall, active_view):
             dot_right = normal.DotProduct(right_dir)
             dot_up = normal.DotProduct(up_dir)
 
-            center_pt = face.Origin if hasattr(face, 'Origin') else wall.Location.Curve.Evaluate(0.5, True)
+            loc = getattr(wall, "Location", None)
+            loc_c = loc.Curve if (loc and hasattr(loc, "Curve")) else None
+            center_pt = face.Origin if hasattr(face, 'Origin') else (loc_c.Evaluate(0.5, True) if loc_c else active_view.Origin)
 
             if dot_up > 0.5 and face.Area > best["top"][1]:
                 best["top"] = [ref, face.Area, center_pt]
@@ -189,7 +191,8 @@ with revit.Transaction("Auto Dim Wall Single Chain per Direction"):
             top_pt, bottom_pt = face_pts.get("top"), face_pts.get("bottom")
             left_pt, right_pt = face_pts.get("left"), face_pts.get("right")
 
-            loc_curve = wall.Location.Curve
+            loc = getattr(wall, "Location", None)
+            loc_curve = loc.Curve if (loc and hasattr(loc, "Curve")) else None
             mid_pt = loc_curve.Evaluate(0.5, True) if loc_curve else active_view.Origin
             pt_center = XYZ(mid_pt.X, mid_pt.Y, VIEW_Z)
 
