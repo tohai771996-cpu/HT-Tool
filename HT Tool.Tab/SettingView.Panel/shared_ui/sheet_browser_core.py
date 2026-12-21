@@ -122,33 +122,11 @@ def load_xaml_clean(xaml_path):
 
 def patch_wpf_contrast_guards():
     """Guard both WPFWindow and WPFPanel contrast engine against pyRevit v7 None brush crash (Lesson 10)."""
-    for cls_name in ("WPFWindow", "WPFPanel", "_WPFMixin"):
-        try:
-            cls = getattr(forms, cls_name, None)
-            if not cls:
-                continue
-            orig = getattr(cls, "apply_contrast_foregrounds", None)
-            if not orig or getattr(orig, "_ht_patched", False):
-                continue
-
-            def _make_safe(fn):
-                def _safe(self):
-                    try:
-                        res = self.Resources
-                        if res:
-                            fg = res["pyRevitWindowForegroundBrush"]
-                            bg = res["pyRevitWindowBackgroundBrush"]
-                            if fg is None or not hasattr(fg, "Color") or bg is None or not hasattr(bg, "Color"):
-                                return
-                            fn(self)
-                    except Exception:
-                        pass
-                _safe._ht_patched = True
-                return _safe
-
-            setattr(cls, "apply_contrast_foregrounds", _make_safe(orig))
-        except Exception:
-            pass
+    try:
+        from ht_core import wpf_utils
+        wpf_utils.patch_pyrevit_contrast()
+    except Exception:
+        pass
 
 
 class SheetItemVM(object):

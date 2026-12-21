@@ -17,21 +17,8 @@ from Autodesk.Revit.DB import Color as RevitColor
 # RULE 10: pyRevit v7.0.0 Multi-workstation Self-Healing Monkey-Patch
 # ==============================================================================
 try:
-    if hasattr(forms, "WPFWindow"):
-        _orig_contrast = getattr(forms.WPFWindow, "apply_contrast_foregrounds", None)
-        if _orig_contrast:
-            def _safe_contrast(self):
-                try:
-                    res = self.Resources
-                    if res:
-                        fg = res.get("pyRevitWindowForegroundBrush", None)
-                        bg = res.get("pyRevitWindowBackgroundBrush", None)
-                        if fg is None or not hasattr(fg, "Color") or bg is None or not hasattr(bg, "Color"):
-                            return
-                        _orig_contrast(self)
-                except Exception:
-                    pass
-            forms.WPFWindow.apply_contrast_foregrounds = _safe_contrast
+    from ht_core import wpf_utils as _ht_wpf_utils
+    _ht_wpf_utils.patch_pyrevit_contrast()
 except Exception:
     pass
 

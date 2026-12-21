@@ -31,7 +31,7 @@ def _iter_files(root, suffix):
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [
             d for d in dirnames
-            if d not in (".git", "__pycache__", "_icon_backup_normal")
+            if d not in (".git", "__pycache__", "_icon_backup_normal", "_archive")
         ]
         for fname in sorted(filenames):
             if fname.lower().endswith(suffix):

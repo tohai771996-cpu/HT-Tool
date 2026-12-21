@@ -51,21 +51,8 @@ from pyrevit import revit, forms
 
 # Self-healing WPF Window patch for pyRevit v7 (Lesson 10)
 try:
-    if hasattr(forms, "WPFWindow"):
-        _orig_contrast = getattr(forms.WPFWindow, "apply_contrast_foregrounds", None)
-        if _orig_contrast:
-            def _safe_contrast(self):
-                try:
-                    res = self.Resources
-                    if res:
-                        fg = res["pyRevitWindowForegroundBrush"]
-                        bg = res["pyRevitWindowBackgroundBrush"]
-                        if fg is None or not hasattr(fg, "Color") or bg is None or not hasattr(bg, "Color"):
-                            return
-                        _orig_contrast(self)
-                except Exception:
-                    pass
-            forms.WPFWindow.apply_contrast_foregrounds = _safe_contrast
+    from ht_core import wpf_utils as _ht_wpf_utils
+    _ht_wpf_utils.patch_pyrevit_contrast()
 except Exception:
     pass
 

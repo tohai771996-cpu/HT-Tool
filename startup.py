@@ -10,32 +10,12 @@ import sys
 
 def patch_pyrevit_contrast_engine():
     try:
-        from pyrevit import forms
-        for cls_name in ("WPFWindow", "WPFPanel", "_WPFMixin"):
-            cls = getattr(forms, cls_name, None)
-            if not cls:
-                continue
-            orig_contrast = getattr(cls, "apply_contrast_foregrounds", None)
-            if not orig_contrast or getattr(orig_contrast, "_ht_patched", False):
-                continue
-
-            def _make_safe(fn):
-                def _safe_apply_contrast_foregrounds(self):
-                    try:
-                        res = self.Resources
-                        if not res:
-                            return
-                        fg = res["pyRevitWindowForegroundBrush"]
-                        bg = res["pyRevitWindowBackgroundBrush"]
-                        if fg is None or not hasattr(fg, "Color") or bg is None or not hasattr(bg, "Color"):
-                            return
-                        fn(self)
-                    except Exception:
-                        pass
-                _safe_apply_contrast_foregrounds._ht_patched = True
-                return _safe_apply_contrast_foregrounds
-
-            setattr(cls, "apply_contrast_foregrounds", _make_safe(orig_contrast))
+        ext_dir = os.path.dirname(os.path.abspath(__file__))
+        lib_dir = os.path.join(ext_dir, "lib")
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        from ht_core import wpf_utils
+        wpf_utils.patch_pyrevit_contrast()
     except Exception:
         pass
 
