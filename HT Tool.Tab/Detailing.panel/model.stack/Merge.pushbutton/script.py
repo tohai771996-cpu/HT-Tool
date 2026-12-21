@@ -31,7 +31,7 @@ try:
         if len(pre_selected) < 2:
             forms.alert(u"Vui lòng chọn từ 2 Tường/Cột trở lên (cùng nằm trên một trục dọc) để thực hiện lệnh Gộp (Merge)!", exitscript=True)
 
-        shared_ui_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'shared_ui')
+        shared_ui_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'shared_ui')
         if shared_ui_path not in sys.path:
             sys.path.append(shared_ui_path)
             

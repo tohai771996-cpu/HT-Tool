@@ -56,7 +56,7 @@ from System.Windows.Media import BrushConverter
 from System.Windows.Forms import SaveFileDialog, DialogResult
 from pyrevit import revit
 
-_TAB_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+_TAB_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 _ASM_SHARED = os.path.join(_TAB_ROOT, "Assembly.panel", "shared_ui")
 if _ASM_SHARED not in sys.path:
     sys.path.insert(0, _ASM_SHARED)

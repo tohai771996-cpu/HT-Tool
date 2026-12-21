@@ -1,2 +1,4 @@
-﻿layout:
+﻿title: "Detailing\n& Model"
+layout:
   - detail
+  - model

@@ -31,7 +31,7 @@ try:
         if not pre_selected:
             forms.alert(u"Vui lòng chọn Tường hoặc Cột trước khi chạy lệnh Tách (Split)!", exitscript=True)
 
-        shared_ui_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'shared_ui')
+        shared_ui_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'shared_ui')
         if shared_ui_path not in sys.path:
             sys.path.append(shared_ui_path)
             

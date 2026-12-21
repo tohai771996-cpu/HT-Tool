@@ -1,7 +1,5 @@
 layout:
   - "Precast Model"
-  - "TagBracing"
-  - "DimBracing"
-  - "Copy Parameter"
+  - bracing
   - "Copy Assembly Components"
   - "Clone Shop Drawing 3.0"
